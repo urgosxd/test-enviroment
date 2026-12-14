@@ -235,6 +235,75 @@ function refMatches(declared, head, branch) {
 }
 
 /**
+ * WHY A TREE CANNOT BE IDENTIFIED AT ALL, or `null` when it can.
+ *
+ * The two states are told apart because they are two different repairs — create the checkout, or
+ * point the manifest at one — and one reader adds a remedy of its own for the first. Nothing below
+ * this line asks git anything: a directory git cannot answer about is not a git answer.
+ *
+ * @param {string} name the component, for the sentence
+ * @param {string} dir the absolute directory to identify
+ * @returns {{kind: "absent"|"not-a-checkout", message: string}|null}
+ */
+function unidentifiable(name, dir) {
+  if (!existsSync(dir) || !statSync(dir).isDirectory()) return { kind: "absent", message: `${name}: ${dir} does not exist` };
+  if (!existsSync(path.join(dir, ".git"))) return { kind: "not-a-checkout", message: `${name}: ${dir} is not a git checkout` };
+  return null;
+}
+
+/**
+ * THE IDENTITY OF ONE TREE: what git says about a component RIGHT NOW — and nothing about what the
+ * manifest requires of it.
+ *
+ * This is the ONE owner of "what git says" (S11). Every consumer that has to name the bytes under
+ * test reads it here: the provenance block below, and `scripts/certify.mjs`, which records the same
+ * facts in a certificate. A second implementation would be a second answer to one question, and the
+ * two would drift exactly when it matters.
+ *
+ * It is deliberately NOT `inspect()`: `inspect()` judges a tree against the manifest (`ref`,
+ * `require_clean`) and answers issues. A DIRTY tree is a state this primitive describes and never
+ * refuses — an uncommitted tree is a legitimate subject for a certificate that says so out loud,
+ * which is what `certify --working-tree` exists to write (S3b). So the manifest's `require_clean`
+ * refusal never runs through here.
+ *
+ * `branch` is the NAME a record carries, and `detached` is a name rather than git's literal `HEAD`
+ * answer: git prints the string `HEAD` for a detached checkout, and a reader of a certificate must
+ * not have to know that to learn nobody is on a branch. `gitRef` keeps git's own answer, because the
+ * provenance block has printed it since before this primitive existed and its output does not move.
+ *
+ * @param {string} name the component's name, as the manifest declares it
+ * @param {string} dir the directory to identify — a checkout this module must never write to
+ * @returns {{name: string, path: string, head: string, branch: string, gitRef: string, dirty: boolean,
+ *   changed: number, changedPaths: string[], diffHash: string, untracked: number}}
+ * @throws when the tree cannot be identified at all; the message names the component and the path
+ */
+export function treeIdentity(name, dir) {
+  const blocked = unidentifiable(name, dir);
+  if (blocked !== null) throw new Error(`${blocked.message}, so its bytes cannot be identified`);
+
+  const gitRef = gitText(dir, ["rev-parse", "--abbrev-ref", "HEAD"]);
+  const status = gitStatus(dir);
+  // A porcelain line is `XY <path>`, so the path starts at the third character — and it is sliced
+  // per line, never on the joined output, because the first column of the first line carries a
+  // meaningful space (see {@link gitStatus}).
+  const changedPaths = status.filter((line) => !line.startsWith("??")).map((line) => line.slice(3));
+  const untracked = gitText(dir, ["ls-files", "--others", "--exclude-standard"]).split("\n").filter((line) => line !== "").length;
+
+  return {
+    name,
+    path: relative(dir),
+    head: gitText(dir, ["rev-parse", "HEAD"]),
+    branch: gitRef === "HEAD" ? "detached" : gitRef,
+    gitRef,
+    dirty: changedPaths.length > 0,
+    changed: changedPaths.length,
+    changedPaths,
+    diffHash: trackedDiffHash(dir),
+    untracked,
+  };
+}
+
+/**
  * Read one component's git state and decide its verdict.
  *
  * Nothing here writes to the repository it reads: `git status`, `git diff`, `git rev-parse` and
@@ -252,29 +321,33 @@ export function inspect(name, component, dir) {
     note: typeof component.note === "string" ? component.note : "",
   };
 
-  if (!existsSync(dir) || !statSync(dir).isDirectory()) {
+  const blocked = unidentifiable(name, dir);
+  if (blocked !== null) {
     // A REMEDY HINT, so it names the ONE supported entry point (`./bin/testenv`, S4). There is no
     // `testenv` verb that clones on its own — `repos` is internal, a prerequisite of `up` and not a
     // workflow — so the honest remedy names the command whose clone step materializes the checkout
     // and says that no separate verb exists, rather than inventing one.
     const because =
-      mode() === "clone"
+      blocked.kind === "absent" && mode() === "clone"
         ? " — clone mode materializes it with `./bin/testenv up`, whose clone step makes the checkout (there is no separate clone command)"
         : "";
-    return { ...base, missing: true, issues: [`${name}: ${dir} does not exist${because}.`] };
-  }
-  if (!existsSync(path.join(dir, ".git"))) {
-    return { ...base, missing: true, issues: [`${name}: ${dir} is not a git checkout, so its code cannot be identified.`] };
+    return {
+      ...base,
+      missing: true,
+      issues: [blocked.kind === "absent" ? `${blocked.message}${because}.` : `${blocked.message}, so its code cannot be identified.`],
+    };
   }
 
-  const branch = gitText(dir, ["rev-parse", "--abbrev-ref", "HEAD"]);
-  const head = gitText(dir, ["rev-parse", "HEAD"]);
+  // THE GIT FACTS COME FROM THE ONE PRIMITIVE (S11). `gitRef` and not `branch` is what the block
+  // prints: it printed git's own answer before this primitive existed, and that output does not move.
+  const identity = treeIdentity(name, dir);
+  const branch = identity.gitRef;
+  const head = identity.head;
   const subject = gitText(dir, ["log", "-1", "--pretty=%s"]);
-  const status = gitStatus(dir);
-  const changed = status.filter((line) => !line.startsWith("??"));
-  const untracked = gitText(dir, ["ls-files", "--others", "--exclude-standard"]).split("\n").filter((line) => line !== "").length;
-  const dirty = changed.length > 0;
-  const diff = trackedDiffHash(dir);
+  const changed = identity.changedPaths;
+  const untracked = identity.untracked;
+  const dirty = identity.dirty;
+  const diff = identity.diffHash;
 
   if (!refMatches(component.ref, head, branch)) {
     issues.push(

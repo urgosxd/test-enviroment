@@ -65,7 +65,7 @@ FRONTEND_SERVICES := postgres-agentdoc server web
 # host directory, so two runs never share a workspace.
 PROVIDER_MODE_FILE := $(RUN_WORKDIR)/provider-mode
 
-.PHONY: up repos scenario down
+.PHONY: up repos scenario certify down
 
 # BRING IT UP. Order is the dependency order, not a convenience: the database must be HEALTHY before
 # the schema runner connects, the schema must be replayed before the listener touches `wiki.*`, and
@@ -125,3 +125,25 @@ scenario:
 down:
 	$(COMPOSE) down --remove-orphans
 	@echo "down: containers and network of '$(PROJECT)' removed, volumes kept ($(RUN_VOLUME_LLMWIKI), $(RUN_VOLUME_AGENTDOC))"
+
+# CERTIFY: what did these two trees prove together — and what did they not.
+#
+# The THREE phases of `scripts/certify.mjs` are visible here, in the order they must run, because the
+# order IS the proof: `plan` refuses before anything is built (an unusable feature name, a dirty tree
+# without --working-tree, an existing record without --replace); `up` builds and starts the lane;
+# `stamps` proves the images carry the identity of the bytes that were built; the scenario runs; and
+# `record` re-derives the identity, re-verifies the stamps and writes the pair's evidence. Nothing is
+# shared between the phases through a file: each one re-reads git and the image labels, so a tree that
+# moved half-way is caught instead of measured once and trusted.
+#
+# THE SCENARIO'S EXIT MUST REACH `record` and must not stop the recipe: a red run still writes its
+# record, because a red run's record is the evidence of what it saw. So `status` captures the
+# scenario's own code and is handed to `record`, which decides the verdict and the exit code.
+#
+# The boot order is NOT repeated here: `up` is the one owner of it, called through `$(MAKE)` so the
+# derived profile is the same one, and no sleep is added anywhere.
+certify:
+	node scripts/certify.mjs plan
+	@$(MAKE) --no-print-directory up
+	node scripts/certify.mjs stamps
+	@status=0; $(MAKE) --no-print-directory scenario || status=$$?; node scripts/certify.mjs record --scenario-exit "$$status"

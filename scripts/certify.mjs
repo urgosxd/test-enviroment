@@ -1,0 +1,820 @@
+#!/usr/bin/env node
+/**
+ * @file scripts/certify.mjs
+ * @description THE CERTIFICATE OF A TREE: what bytes went up, what the scenario said about them, and
+ * whether anybody else can reproduce them.
+ *
+ * ## The question this answers
+ *
+ * Two agents each build a feature in their own component repository and NEITHER has committed. They
+ * want to know whether the two working trees work together BEFORE they commit. A certificate that
+ * can only name commits cannot answer that; a certificate that names a commit while the tree was
+ * dirty is worse than useless, because it is a green that describes bytes nobody can reproduce.
+ *
+ * So the SUBJECT is a TREE IDENTITY, not a commit (`scripts/repositories.mjs`'s `treeIdentity`): the
+ * head sha, the branch (or `detached`), whether the tree is dirty, a stable hash of the tracked diff
+ * against HEAD, and the untracked count. A committed tree and an uncommitted one are both
+ * describable, and two DIFFERENT uncommitted states are distinguishable — which is exactly what the
+ * two-agent case needs.
+ *
+ * ## Three phases, and NOTHING shared between them
+ *
+ *   node scripts/certify.mjs plan            resolve both identities, decide the mode, refuse early
+ *   node scripts/certify.mjs stamps          resolve them again, read the built images' labels, compare
+ *   node scripts/certify.mjs record --scenario-exit <n>
+ *                                            resolve them again, re-verify the stamps, read the
+ *                                            scenario's artifact, write the record
+ *
+ * There is no state file and no phase token: each phase RE-DERIVES the identity and RE-VERIFIES the
+ * stamps, so a tree that moves between two phases is caught instead of measured once and trusted
+ * forever. That is also why a phase can be run alone: `record` is not a continuation of `stamps`, it
+ * is the same proof plus the artifact.
+ *
+ * ## Two modes, and the record says which one it is
+ *
+ *   committed      both trees clean at HEAD. `publishable: true`: two commit SHAs name these bytes.
+ *   working-tree   `--working-tree`, and REQUIRED when either tree is dirty. `publishable: false`,
+ *                  `LOCAL-ONLY`, with the reason stated verbatim: "it describes bytes nobody else
+ *                  can reproduce, because they are not committed".
+ *
+ * Naming a dirty tree as if it were a commit is the failure this whole feature exists to prevent, so
+ * `certify` refuses to make that claim — but the refusal is a VERDICT about the subject, NOT misuse:
+ * the invocation was well formed and the SUBJECT is what cannot be certified as committed, so it exits
+ * 1 (see the exit codes below) and names the dirty component, its head, its diff hash and the flag
+ * that would describe those bytes honestly. Exit 2 is for a MALFORMED invocation only, because "say it
+ * again differently" is the right answer there and the wrong answer here. `certify` never labels a
+ * tree wrongly to get further; it stops.
+ *
+ * ## The image must PROVE it came from these bytes
+ *
+ * Every image this environment builds is labelled at build time with the identity of the tree it came
+ * from (`scripts/image-freshness.mjs` + `scripts/stamps.sh` — this file ADDS no stamping, it READS
+ * it). `stamps` and `record` compare those labels with the identity they resolved in the same phase
+ * and REFUSE (exit 1) when a label does not match, is missing, or when one component's images carry
+ * two distinct stamps: "cannot prove this image came from these bytes". The anti-pattern this stops
+ * is a certificate describing an image older than the code it names.
+ *
+ * ## Where the record lives, and who owns it
+ *
+ * In the PAIR repository, at `evidence/<feature>/certificate.json` and `certificate.txt`: the pair
+ * owns its records. The pair's directory is DERIVED (`scripts/pack.mjs`'s `resolvePairRoot`, joined
+ * onto this repository's root) and never spelled here — a second copy of a pair path in the core is
+ * the defect that feature exists to remove. `--feature` is validated as a NAME
+ * (`[A-Za-z0-9][A-Za-z0-9._-]*`) so it cannot escape `evidence/`.
+ *
+ * An existing record is never displaced as a side effect: without `--replace` the refusal prints BOTH
+ * sha256 values — the file's and the one this run would write — because a displaced record has to be
+ * an act somebody can point at. A record whose bytes are exactly what this run would write is a no-op
+ * and needs no flag.
+ *
+ * ## What this file deliberately is NOT
+ *
+ * Not a gate, not a ladder, and not a closing authority. It does not decide whether a change may
+ * merge, it does not run the components' suites, and it does not talk to anything but the local
+ * clones and the local Docker daemon. It measures ONE thing and writes it down: these bytes of these
+ * two components brought this stack up and the one scenario exited with this code. Everything it does
+ * not prove is listed in `notCovered`, with stable ids, so a green cannot be read as more than it is.
+ *
+ * ## Inputs
+ *
+ * The CLI arrives through the Makefile, so the inputs are the environment the CLI already sets:
+ * `CERTIFY_FEATURE` (required), `CERTIFY_WORKING_TREE=1` (claim the working-tree mode), `CERTIFY_REPLACE=1`
+ * (may displace an existing record), and `RUN_ID` as everywhere. `record` also takes
+ * `--scenario-exit <n>`: the exit code the scenario's own runner returned, which the recipe captures
+ * so that a red scenario still writes its record instead of stopping the run.
+ *
+ * ## Exit codes
+ *
+ *   0  green: the phase did what it says
+ *   1  a VERDICT about the subject: the trees are uncommitted and `--working-tree` did not claim
+ *      them, a stamp does not match, the artifact is missing, the record would be displaced, or the
+ *      scenario's own exit code was not 0 (the record is still written — a red run's record is
+ *      evidence)
+ *   2  THIS PROGRAM'S OWN MISUSE, and NOTHING was started: an unknown subcommand, an unknown flag,
+ *      or a feature name it cannot use when it is invoked directly
+ *
+ * THE LINE BETWEEN 1 AND 2 IS THE INVOCATION, NOT THE OUTCOME. A well-formed invocation whose SUBJECT
+ * turns out not to be certifiable is a verdict (1): the human typed everything correctly and the
+ * subject is what failed. `misuse` is reserved for a malformed invocation, because that is the only
+ * case where the answer is "say it again differently" rather than "this is what I found". Through
+ * `./bin/testenv` an unusable feature name never reaches this program at all — `scripts/cli.mjs`
+ * refuses it before a child process exists — which is why that same bad name is exit 2 at the CLI.
+ */
+
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { profile } from "./run-profile.mjs";
+import { resolvePairRoot, withoutInheritedGitContext } from "./pack.mjs";
+import { gitText, resolve, treeIdentity } from "./repositories.mjs";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+/** A feature name, and the ONLY rule about it: it names a directory under `evidence/` and cannot leave it. */
+export const FEATURE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+/** The reason a LOCAL-ONLY record exists, VERBATIM from the requirement: a paraphrase is a different claim. */
+export const LOCAL_ONLY_REASON = "it describes bytes nobody else can reproduce, because they are not committed";
+
+/** The reason a committed record is publishable, in the same shape as the one above. */
+export const PUBLISHABLE_REASON = "both component trees are clean at the recorded HEADs, so two commit SHAs name these exact bytes";
+
+/** The record format's id. A reader that does not know it is reading a format it was never promised. */
+export const SCHEMA = "testenv/certificate/v1";
+
+/** The two modes. There is no third, and "committed" is not a claim about the pair's own repository. */
+export const MODE_COMMITTED = "committed";
+export const MODE_WORKING_TREE = "working-tree";
+
+/** The labels `scripts/image-freshness.mjs` writes and this file READS. Spelled once, here. */
+export const STAMP_LABEL = Object.freeze({
+  component: "testenv.stamp.component",
+  head: "testenv.stamp.head",
+  diff: "testenv.stamp.diff",
+});
+
+/**
+ * WHAT THIS CERTIFICATE DOES NOT PROVE, with ids that never move.
+ *
+ * The ids are the contract: a reader (and `citation`, later) can name `component-suites` and mean the
+ * same sentence forever, while the text may be reworded. Kept SHORT on purpose — a limits list nobody
+ * reads is a limits list that does not limit anything.
+ */
+export const NOT_COVERED = Object.freeze([
+  {
+    id: "component-suites",
+    text: "the components' own test suites — this certifies that THEIR bytes worked together, not that either suite is green",
+  },
+  {
+    id: "contracts",
+    text: "the components' contracts (the MCP tool set, the env contract, the Stack API) — nothing here compares a declaration with what is actually served",
+  },
+  {
+    id: "browser-flow",
+    text: "a browser flow end to end — no browser ran; the one scenario talks to the lane over HTTP",
+  },
+  {
+    id: "real-vendor",
+    text: "anything about a real vendor — the provider is the pair's own stub, so no real API, key, quota or model was exercised",
+  },
+]);
+
+/** How deep the artifact search walks below the run's artifact directory (it is `<run>/<stamp>/`). */
+const ARTIFACT_DEPTH = 3;
+
+/**
+ * A REFUSAL: a sentence naming its own subject, and the exit code the phase that raised it owns.
+ *
+ * Nothing else is thrown on purpose. A refusal is a DECISION and reaches the human as one line; an
+ * unexpected failure is a crash and keeps its stack, because a bug is not a refusal.
+ */
+export class Refusal extends Error {
+  constructor(message, exitCode) {
+    super(message);
+    this.name = "Refusal";
+    this.exitCode = exitCode;
+  }
+}
+
+const PHASES = Object.freeze(["plan", "stamps", "record"]);
+
+function sha256(bytes) {
+  return `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+}
+
+/** Repo-root-relative when the path is inside the tree, absolute when it is not (the product checkouts). */
+function relativeTo(root, absolute) {
+  const rel = path.relative(root, absolute);
+  return rel === "" || rel.startsWith("..") ? absolute : rel;
+}
+
+function firstLine(error) {
+  return String(error?.message ?? error).split("\n")[0];
+}
+
+// ---------------------------------------------------------------------------------------
+// S4 — the feature name
+// ---------------------------------------------------------------------------------------
+
+/**
+ * The feature, validated as a NAME before anything is read or written.
+ *
+ * The name is the directory `evidence/<feature>/` and a certificate's identity, so a name that could
+ * carry `/` or `..` would let one certificate be written over another or outside the pair entirely.
+ *
+ * An unusable name is THIS PROGRAM'S OWN MISUSE (exit 2), not a verdict: the invocation is malformed,
+ * so there is nothing to measure and nothing was started. Invoked through `./bin/testenv` it never
+ * gets this far — `scripts/cli.mjs` validates the same name before a child process exists — so this
+ * refusal is what a DIRECT invocation, `node scripts/certify.mjs plan`, answers with.
+ *
+ * @param {string|undefined} raw `CERTIFY_FEATURE`
+ * @returns {string} the name, unchanged
+ * @throws {Refusal} exit 2 when it is absent or unusable
+ */
+export function checkFeature(raw) {
+  const value = String(raw ?? "").trim();
+  if (value === "") {
+    throw new Refusal(
+      "certify: --feature is required — a certificate is identified by the feature it certifies, and evidence/<feature>/ is where the pair keeps it",
+      2,
+    );
+  }
+  if (!FEATURE_PATTERN.test(value)) {
+    throw new Refusal(
+      `certify: --feature '${value}' is not a usable feature name — a feature is letters, digits, '.', '-' and '_' starting with a letter or digit, so the name can never escape evidence/`,
+      2,
+    );
+  }
+  return value;
+}
+
+// ---------------------------------------------------------------------------------------
+// S3 — the two modes, and the refusal that is the point of the feature
+// ---------------------------------------------------------------------------------------
+
+/**
+ * Decide the mode from the identities, or REFUSE to label an uncommitted tree as a commit.
+ *
+ * A tree is "reproducible from its HEAD" only when nothing in it differs from HEAD: no tracked path
+ * modified or deleted, and no untracked path either (an untracked file is bytes in the build that no
+ * commit carries). Anything else is the subject of mode (b) — and mode (b) has to be CLAIMED with
+ * `--working-tree`, because a flag is how a human says "I know these bytes are mine alone".
+ *
+ * @param {object[]} identities the resolved tree identities, in declaration order
+ * @param {{workingTree?: boolean}} [options] `workingTree` is the human's CLAIM of the mode
+ * @returns {{mode: string, localOnly: boolean, publishable: boolean}}
+ * @throws {Refusal} exit 1 when a tree is uncommitted and `--working-tree` was not given: a
+ *   well-formed invocation describing an uncertifiable subject is a VERDICT (1), never misuse (2)
+ */
+export function decideMode(identities, options = {}) {
+  const workingTree = options.workingTree === true;
+  const uncommitted = identities.filter((identity) => identity.dirty === true || identity.untracked > 0);
+
+  if (uncommitted.length > 0 && !workingTree) {
+    const named = uncommitted
+      .map(
+        (identity) =>
+          `${identity.name} (HEAD ${identity.head}, diffHash ${identity.diffHash}, ${identity.changed} tracked and ${identity.untracked} untracked path(s) differ from that HEAD)`,
+      )
+      .join("; ");
+    throw new Refusal(
+      `certify: refusing to name an uncommitted tree as if it were a commit — ${named}: pass --working-tree to describe those exact bytes honestly, marked LOCAL-ONLY and publishable: false`,
+      1,
+    );
+  }
+
+  // `--working-tree` CLAIMS the mode; a dirty tree REQUIRES it. Both land on the same record shape,
+  // because what a reader needs to know is "these bytes are not a commit", not which path led here.
+  const localOnly = workingTree || uncommitted.length > 0;
+  return {
+    mode: localOnly ? MODE_WORKING_TREE : MODE_COMMITTED,
+    localOnly,
+    publishable: !localOnly,
+  };
+}
+
+// ---------------------------------------------------------------------------------------
+// S2 — the image stamp must match the identity resolved in the SAME phase
+// ---------------------------------------------------------------------------------------
+
+/**
+ * Compare every DECLARED component's image stamps with the identity this phase resolved.
+ *
+ * Three ways to fail, and they are the same refusal because they are the same claim: an image whose
+ * label does not match, an image with no label at all, and two images of one component stamped
+ * differently (nobody can say which one ran). Each sentence names the component and BOTH hashes —
+ * the one the image carries and the one the tree answered — because "it does not match" without two
+ * values is an assertion a reader cannot check.
+ *
+ * A component the manifest does not declare is IGNORED, deliberately: the provider stub is the pair's
+ * own code and not one of the two identities this record is about, so comparing it would be a refusal
+ * about a subject that is not in the certificate.
+ *
+ * @param {object[]} identities the resolved identities (the declared components)
+ * @param {{component: string, image?: string, id?: string, head?: string, diff?: string}[]} entries
+ * @returns {string[]} one refusal sentence per problem; empty means every image is proven
+ */
+export function compareStamps(identities, entries) {
+  const problems = [];
+  const list = Array.isArray(entries) ? entries : [];
+
+  for (const identity of identities) {
+    const expected = `head ${identity.head} diffHash ${identity.diffHash}`;
+    const mine = list.filter((entry) => entry.component === identity.name);
+
+    if (mine.length === 0) {
+      problems.push(
+        `certify: cannot prove this image came from these bytes — no image carries a ${STAMP_LABEL.component} label for ${identity.name}, and this phase resolved ${expected}`,
+      );
+      continue;
+    }
+
+    const distinct = [...new Set(mine.map((entry) => `${entry.head ?? "unknown"}\u0000${entry.diff ?? "unknown"}`))];
+    if (distinct.length > 1) {
+      const shown = distinct
+        .map((key) => {
+          const [head, diff] = key.split("\u0000");
+          return `head ${head} diff ${diff}`;
+        })
+        .join(" and ");
+      problems.push(
+        `certify: cannot prove this image came from these bytes — ${identity.name}'s images carry ${distinct.length} distinct stamps (${shown}), and this phase resolved ${expected}`,
+      );
+      continue;
+    }
+
+    const [head, diff] = distinct[0].split("\u0000");
+    if (head !== identity.head || diff !== identity.diffHash) {
+      const images = mine.map((entry) => entry.image ?? "(unnamed image)").join(", ");
+      problems.push(
+        `certify: cannot prove this image came from these bytes — ${identity.name}'s image (${images}) is stamped head ${head} diff ${diff}, and this phase resolved ${expected}`,
+      );
+    }
+  }
+
+  return problems;
+}
+
+// ---------------------------------------------------------------------------------------
+// S4 — the record: one composition, two renderings
+// ---------------------------------------------------------------------------------------
+
+/** The scenario block: the runner's own exit code, the artifact it wrote, and what that means. */
+export function scenarioOf(exitCode, artifact) {
+  return {
+    exit: exitCode,
+    artifact: artifact.path,
+    artifactSha256: artifact.sha256,
+    verdict: exitCode === 0 ? "the scenario's own runner exited 0" : `the scenario's own runner exited ${exitCode}`,
+  };
+}
+
+/**
+ * Compose the record: ONE object, rendered as the JSON a machine reads and the page a human reads.
+ *
+ * One composition and not two, because a page written beside a document can disagree with it — and
+ * the disagreement would be about exactly the facts this certificate exists to state. Nothing
+ * clock-dependent is written into either rendering beyond `generatedAt`, so the two cannot drift
+ * apart by a second.
+ *
+ * `scenario: null` and `generatedAt: null` compose the record `plan` can already answer with: the
+ * subject (feature, mode, identities, tool). That is what `plan` compares an existing record against,
+ * which is why a displacement is refused BEFORE seventeen minutes of stack building rather than after.
+ *
+ * @param {{feature: string, decision: object, identities: object[], tool: object,
+ *          images: object[], scenario: object|null, generatedAt: string|null}} input
+ * @returns {{record: object, json: string, text: string}}
+ */
+export function composeRecord({ feature, decision, identities, tool, images, scenario, generatedAt }) {
+  const localOnly = decision.mode === MODE_WORKING_TREE;
+  const verdict = scenario !== null && scenario.exit === 0 ? "CERTIFIED" : "NOT CERTIFIED";
+
+  const record = {
+    schema: SCHEMA,
+    feature,
+    generatedAt,
+    mode: decision.mode,
+    publishable: {
+      value: decision.publishable === true,
+      reason: decision.publishable === true ? PUBLISHABLE_REASON : LOCAL_ONLY_REASON,
+    },
+    localOnly: {
+      value: localOnly,
+      reason: localOnly ? LOCAL_ONLY_REASON : PUBLISHABLE_REASON,
+    },
+    tool,
+    components: identities,
+    images,
+    scenario,
+    verdict,
+    notCovered: NOT_COVERED.map((entry) => ({ id: entry.id, text: entry.text })),
+  };
+
+  return { record, json: `${JSON.stringify(record, null, 2)}\n`, text: recordText(record) };
+}
+
+/** The human page: the same facts as prose, ENDING with the one-line verdict. */
+function recordText(record) {
+  const lines = [];
+  lines.push(`certificate — ${record.feature}`);
+  lines.push(`schema: ${record.schema}`);
+  lines.push(`generated: ${record.generatedAt ?? "(not written yet)"}`);
+  lines.push(`mode: ${record.mode}${record.mode === MODE_WORKING_TREE ? " (LOCAL-ONLY)" : ""}`);
+  lines.push(`publishable: ${record.publishable.value} — ${record.publishable.reason}`);
+  lines.push(`tool: ${record.tool.commit} on ${record.tool.branch} — this core's own HEAD when the record was written`);
+  lines.push("");
+  lines.push("components (the subject of this certificate is a TREE, not a commit):");
+  for (const identity of record.components) {
+    lines.push(
+      `  ${identity.name}  head=${identity.head}  branch=${identity.branch}  dirty=${identity.dirty ? "yes" : "no"}  ` +
+        `changed=${identity.changed}  untracked=${identity.untracked}  diffHash=${identity.diffHash}`,
+    );
+    lines.push(`    path: ${identity.path}`);
+  }
+  lines.push("");
+  lines.push("images (the label each built image carries, compared with that identity in the same phase):");
+  if (record.images.length === 0) lines.push("  (none verified yet)");
+  for (const image of record.images) {
+    lines.push(`  ${image.component}  ${image.image ?? "(unnamed)"}  id=${image.id ?? "(unknown)"}  head=${image.head ?? "unknown"}  diff=${image.diff ?? "unknown"}`);
+  }
+  lines.push("");
+  if (record.scenario === null) {
+    lines.push("scenario: (not measured yet)");
+  } else {
+    lines.push(`scenario: exit ${record.scenario.exit}, artifact ${record.scenario.artifact} (${record.scenario.artifactSha256})`);
+    lines.push(`  ${record.scenario.verdict}`);
+  }
+  lines.push("");
+  lines.push("not covered — what this certificate does NOT prove:");
+  for (const entry of record.notCovered) lines.push(`  - ${entry.id}: ${entry.text}`);
+  lines.push("");
+  lines.push(`verdict: ${record.verdict}`);
+  return lines.join("\n");
+}
+
+/**
+ * The artifact finder: the scenario's OWN report, the most recent one under this run's directory.
+ *
+ * The runner writes `scenario-<label>-junit.xml` into the run's artifact directory
+ * (`scenarios/lib/lane.mjs`), one `<stamp>/` subdirectory per invocation, so "the one this run
+ * produced" is the newest candidate by mtime with the name by way of a tie-break. Nothing else in
+ * that directory is a candidate — a `stack-id.txt` is not a report — and a run that produced none
+ * answers `null`, which the caller turns into a refusal rather than into a record with no evidence.
+ *
+ * @param {{root?: string, artifactsPath?: string}} [options] `root` and the run's artifact directory,
+ *   both injectable so the rule is provable without a run
+ * @returns {{path: string, absolute: string, sha256: string}|null}
+ */
+export function findScenarioArtifact({ root = ROOT, artifactsPath = "artifacts" } = {}) {
+  const base = path.join(root, artifactsPath);
+  const found = [];
+
+  const walk = (directory, depth) => {
+    let entries;
+    try {
+      entries = readdirSync(directory, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const full = path.join(directory, entry.name);
+      if (entry.isDirectory()) {
+        if (depth < ARTIFACT_DEPTH) walk(full, depth + 1);
+        continue;
+      }
+      if (!entry.isFile() || !/^scenario-.*\.xml$/.test(entry.name)) continue;
+      found.push({ absolute: full, mtimeMs: statSync(full).mtimeMs, sha256: sha256(readFileSync(full)) });
+    }
+  };
+  walk(base, 0);
+  if (found.length === 0) return null;
+
+  found.sort((left, right) => right.mtimeMs - left.mtimeMs || left.absolute.localeCompare(right.absolute));
+  const best = found[0];
+  return { path: relativeTo(root, best.absolute), absolute: best.absolute, sha256: best.sha256 };
+}
+
+// ---------------------------------------------------------------------------------------
+// The displacement: a record is never overwritten as a side effect
+// ---------------------------------------------------------------------------------------
+
+/**
+ * Would writing `next` DISPLACE the record already there?
+ *
+ * Byte-identical is a no-op and needs no flag: a reader rerunning the same act against the same bytes
+ * is not displacing anything. Anything else is a different record, and displacing one prints BOTH
+ * sha256 values, so the human sees what is being replaced and what replaces it. `--replace` is the
+ * act that makes the displacement a record instead of a side effect.
+ *
+ * @param {string|undefined} existing the bytes on disk, or undefined when there are none
+ * @param {string} next the bytes this phase would write
+ * @param {{replace: boolean, located: string, exitCode: number}} options
+ * @returns {Refusal|null}
+ */
+function displacementOf(existing, next, { replace, located, exitCode }) {
+  if (existing === undefined) return null;
+  const before = sha256(existing);
+  const after = sha256(next);
+  if (before === after) return null;
+  if (replace) return null;
+  return new Refusal(
+    `certify: ${located} already exists with sha256 ${before} and this run would write sha256 ${after} — pass --replace to displace it, because a displaced record must be an act and not a side effect`,
+    exitCode,
+  );
+}
+
+/** The existing certificate's bytes, or undefined. One read, and it is the same door both phases use. */
+function existingRecord(file) {
+  try {
+    return readFileSync(file, "utf8");
+  } catch {
+    return undefined;
+  }
+}
+
+/** Write the pair's evidence. The directory is created HERE and nowhere else, so a refusal leaves none. */
+function writeEvidence(directory, json, text) {
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(path.join(directory, "certificate.json"), json);
+  writeFileSync(path.join(directory, "certificate.txt"), text);
+}
+
+// ---------------------------------------------------------------------------------------
+// The readers this process uses when it is NOT injected (git and docker, both local)
+// ---------------------------------------------------------------------------------------
+
+/** Both identities, from the resolved view every other script uses. Every git child asks a DIRECTORY. */
+function identitiesNow() {
+  return withoutInheritedGitContext(() => {
+    const resolved = resolve();
+    return Object.entries(resolved.manifest.components).map(([name]) => treeIdentity(name, resolved.dirs[name]));
+  });
+}
+
+/** This core's own HEAD: the tooling revision the record is made with, and never the subject's. */
+function toolNow() {
+  return withoutInheritedGitContext(() => {
+    const ref = gitText(ROOT, ["rev-parse", "--abbrev-ref", "HEAD"]);
+    return { commit: gitText(ROOT, ["rev-parse", "HEAD"]), branch: ref === "HEAD" ? "detached" : ref };
+  });
+}
+
+/** The pair's directory, derived by its own selector and joined onto this repository's root. */
+function pairDirectoryNow() {
+  return path.resolve(ROOT, resolvePairRoot());
+}
+
+/** `docker compose config --format json` through the ONE compose door, or a refusal naming it. */
+function composeModel() {
+  const door = path.join(ROOT, "scripts", "compose.sh");
+  const result = spawnSync(door, ["config", "--format", "json"], { cwd: ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  const because = " — the images this run built cannot be found without the rendered model";
+  if (result.error !== undefined) throw new Refusal(`certify: the compose model could not be rendered (${result.error.message})${because}`, 1);
+  if (result.status !== 0) {
+    throw new Refusal(`certify: the compose model could not be rendered (scripts/compose.sh config --format json exited ${result.status}: ${(result.stderr ?? "").trim().split("\n").pop() || "no output"})${because}`, 1);
+  }
+  try {
+    return JSON.parse(result.stdout);
+  } catch (error) {
+    throw new Refusal(`certify: the compose model is not JSON (${firstLine(error)})${because}`, 1);
+  }
+}
+
+/** One image's labels, as the compose render labelled them. Unreadable is `null`, never `{}`. */
+function labelsOf(image) {
+  const result = spawnSync("docker", ["image", "inspect", "--format", "{{json .Config.Labels}}", image], { encoding: "utf8" });
+  if (result.error !== undefined || result.status !== 0) return null;
+  try {
+    return JSON.parse(result.stdout.trim() === "" ? "null" : result.stdout.trim());
+  } catch {
+    return null;
+  }
+}
+
+/** One image's id, for the record. Unreadable is `undefined`, never a guess. */
+function imageIdOf(image) {
+  const result = spawnSync("docker", ["image", "inspect", "--format", "{{.Id}}", image], { encoding: "utf8" });
+  if (result.error !== undefined || result.status !== 0) return undefined;
+  const id = result.stdout.trim();
+  return id === "" ? undefined : id;
+}
+
+/**
+ * The stamps the images of this run carry, grouped by the component label.
+ *
+ * WHICH images are read comes from the compose model itself: every service that DECLARES a build, and
+ * the image that service renders. No image name is spelled here, so a pair that renames a service or
+ * an image moves one compose file and this reader follows. A service whose image cannot be inspected,
+ * or whose labels carry no `testenv.stamp.component`, contributes NO entry — which is not a silent
+ * pass: the component it belonged to then has no stamp, and that is the "cannot prove" refusal.
+ */
+function stampsFromImages() {
+  const model = composeModel();
+  const entries = [];
+  for (const service of Object.values(model.services ?? {})) {
+    if (service === null || typeof service !== "object" || service.build === undefined) continue;
+    const image = typeof service.image === "string" ? service.image : "";
+    if (image === "") continue;
+    const labels = labelsOf(image);
+    const component = labels?.[STAMP_LABEL.component];
+    if (typeof component !== "string" || component === "") continue;
+    entries.push({
+      component,
+      image,
+      id: imageIdOf(image),
+      head: labels[STAMP_LABEL.head] ?? "unknown",
+      diff: labels[STAMP_LABEL.diff] ?? "unknown",
+    });
+  }
+  return entries;
+}
+
+// ---------------------------------------------------------------------------------------
+// The three phases
+// ---------------------------------------------------------------------------------------
+
+/** The `--scenario-exit <n>` argument, and the only argument `record` takes. */
+function scenarioExitOf(argv) {
+  let value;
+  for (let index = 0; index < argv.length; index += 1) {
+    const argument = argv[index];
+    let candidate;
+    if (argument === "--scenario-exit") candidate = argv[(index += 1)];
+    else if (argument.startsWith("--scenario-exit=")) candidate = argument.slice("--scenario-exit=".length);
+    else throw new Refusal(`certify: record does not take '${argument}' (only --scenario-exit <n>, the scenario runner's own exit code)`, 2);
+    if (value !== undefined) throw new Refusal("certify: --scenario-exit was given twice; say it once", 2);
+    value = candidate;
+  }
+  if (value === undefined || !/^-?\d+$/.test(value)) {
+    throw new Refusal(
+      `certify: record needs --scenario-exit <n>, the exit code the scenario's own runner returned (got '${value ?? "(nothing)"}')`,
+      2,
+    );
+  }
+  return Number(value);
+}
+
+/** `plan`: resolve both identities, decide the mode, and refuse BEFORE anything is built. */
+function planPhase({ argv, context, out }) {
+  if (argv.length > 0) throw new Refusal(`certify: plan takes no argument (got '${argv[0]}')`, 2);
+  const feature = checkFeature(context.env.CERTIFY_FEATURE);
+  const identities = context.identities();
+  const decision = decideMode(identities, { workingTree: context.workingTree });
+  const tool = context.tool();
+  const candidate = composeRecord({ feature, decision, identities, tool, images: [], scenario: null, generatedAt: null });
+
+  const located = `evidence/${feature}/certificate.json`;
+  const directory = path.join(context.pairDirectory(), "evidence", feature);
+  const refusal = displacementOf(existingRecord(path.join(directory, "certificate.json")), candidate.json, {
+    replace: context.replace,
+    located,
+    exitCode: 1,
+  });
+  if (refusal !== null) throw refusal;
+
+  const lines = [];
+  lines.push(`certify: plan — feature '${feature}', ${identities.length} declared component(s) resolved`);
+  for (const identity of identities) {
+    lines.push(
+      `  ${identity.name}  path=${identity.path}  head=${identity.head}  branch=${identity.branch}  ` +
+        `dirty=${identity.dirty ? "yes" : "no"}  changed=${identity.changed}  untracked=${identity.untracked}  diffHash=${identity.diffHash}`,
+    );
+  }
+  lines.push(`  mode ${decision.mode}${decision.localOnly ? " (LOCAL-ONLY)" : ""}`);
+  lines.push(`  publishable: ${decision.publishable} — ${decision.publishable ? PUBLISHABLE_REASON : LOCAL_ONLY_REASON}`);
+  lines.push(`  evidence: ${located} (${existsSync(directory) ? "this feature already has a directory" : "nothing exists there yet"})`);
+  lines.push("  next: up, then stamps, then the scenario, then record — each phase re-derives this identity");
+  out.write(`${lines.join("\n")}\n`);
+  return 0;
+}
+
+/** `stamps`: resolve the identities AGAIN and prove the images came from those bytes. */
+function stampsPhase({ argv, context, out, err }) {
+  if (argv.length > 0) throw new Refusal(`certify: stamps takes no argument (got '${argv[0]}')`, 2);
+  checkFeature(context.env.CERTIFY_FEATURE);
+  const identities = context.identities();
+  decideMode(identities, { workingTree: context.workingTree });
+
+  const entries = context.stamps();
+  const problems = compareStamps(identities, entries);
+  if (problems.length > 0) {
+    for (const problem of problems) err.write(`${problem}\n`);
+    return 1;
+  }
+
+  const declared = new Set(identities.map((identity) => identity.name));
+  const ignored = [...new Set(entries.map((entry) => entry.component))].filter((name) => !declared.has(name));
+  const lines = [];
+  lines.push(`certify: stamps — ${entries.length} labelled image(s) and ${identities.length} declared component(s)`);
+  for (const identity of identities) {
+    const image = entries.find((entry) => entry.component === identity.name);
+    lines.push(`  ${identity.name}  ${image.image}  id=${image.id ?? "(unknown)"}  head=${image.head}  diff=${image.diff}`);
+  }
+  for (const name of ignored) lines.push(`  ignored: ${name} (not a component this manifest declares)`);
+  lines.push("certify: every declared component's image carries the stamp of the bytes this phase resolved");
+  out.write(`${lines.join("\n")}\n`);
+  return 0;
+}
+
+/** `record`: everything the two phases above prove, plus the scenario's own artifact — and writes it. */
+function recordPhase({ argv, context, out, err }) {
+  const exitCode = scenarioExitOf(argv);
+  const feature = checkFeature(context.env.CERTIFY_FEATURE);
+  const identities = context.identities();
+  // Each phase re-derives and re-verifies: a tree or an image that moved between two phases is caught
+  // HERE, instead of being measured once and trusted for the rest of the run.
+  const decision = decideMode(identities, { workingTree: context.workingTree });
+
+  const entries = context.stamps();
+  const problems = compareStamps(identities, entries);
+  if (problems.length > 0) {
+    for (const problem of problems) err.write(`${problem}\n`);
+    return 1;
+  }
+
+  const artifact = context.artifact();
+  if (artifact === null) {
+    err.write(
+      "certify: no scenario report was produced this run — there is no scenario-*.xml in the run's artifact directory, so nothing describes what was run and NO record was written\n",
+    );
+    return 1;
+  }
+
+  const composed = composeRecord({
+    feature,
+    decision,
+    identities,
+    tool: context.tool(),
+    images: entries.filter((entry) => identities.some((identity) => identity.name === entry.component)),
+    scenario: scenarioOf(exitCode, artifact),
+    generatedAt: context.now(),
+  });
+
+  const located = `evidence/${feature}/certificate.json`;
+  const directory = path.join(context.pairDirectory(), "evidence", feature);
+  const refusal = displacementOf(existingRecord(path.join(directory, "certificate.json")), composed.json, {
+    replace: context.replace,
+    located,
+    exitCode: 1,
+  });
+  if (refusal !== null) throw refusal;
+
+  writeEvidence(directory, composed.json, composed.text);
+  const lines = [];
+  lines.push(`certify: recorded ${located} (sha256 ${sha256(composed.json)}) and evidence/${feature}/certificate.txt`);
+  lines.push(
+    `certify: verdict ${composed.record.verdict} — mode ${decision.mode}${decision.localOnly ? " (LOCAL-ONLY)" : ""}, publishable: ${decision.publishable}`,
+  );
+  out.write(`${lines.join("\n")}\n`);
+  return composed.record.verdict === "CERTIFIED" ? 0 : 1;
+}
+
+// ---------------------------------------------------------------------------------------
+// CLI
+// ---------------------------------------------------------------------------------------
+
+/**
+ * The entry point. A refusal is a line on stderr and its own exit code; a crash is a crash.
+ *
+ * @param {string[]} argv `plan` | `stamps` | `record --scenario-exit <n>`
+ * @param {{out?: object, err?: object, env?: object, identities?: Function, stamps?: Function,
+ *          tool?: Function, artifact?: Function, pairRoot?: Function, now?: Function}} [io] every
+ *   reader is injectable, which is what lets the unit cases prove the refusals without Docker, the
+ *   network or a writable product checkout
+ * @returns {number} 0 green, 1 measured and refused, 2 misuse with nothing started
+ */
+export function main(argv, io = {}) {
+  const out = io.out ?? process.stdout;
+  const err = io.err ?? process.stderr;
+  const env = io.env ?? process.env;
+
+  const context = {
+    env,
+    workingTree: env.CERTIFY_WORKING_TREE === "1",
+    replace: env.CERTIFY_REPLACE === "1",
+    now: io.now ?? (() => new Date().toISOString()),
+    identities: io.identities ?? identitiesNow,
+    stamps: io.stamps ?? stampsFromImages,
+    tool: io.tool ?? toolNow,
+    pairDirectory: io.pairRoot ?? pairDirectoryNow,
+    artifact:
+      io.artifact ??
+      (() => {
+        const run = profile(env.RUN_ID);
+        return findScenarioArtifact({ root: ROOT, artifactsPath: run.RUN_ARTIFACTS_PATH });
+      }),
+  };
+
+  const [phase = "", ...rest] = argv;
+  try {
+    if (!PHASES.includes(phase)) {
+      throw new Refusal(
+        `certify: '${phase === "" ? "(nothing)" : phase}' is not a phase — certify has three, and they run in this order: ${PHASES.join(", ")}`,
+        2,
+      );
+    }
+    if (phase === "plan") return planPhase({ argv: rest, context, out });
+    if (phase === "stamps") return stampsPhase({ argv: rest, context, out, err });
+    return recordPhase({ argv: rest, context, out, err });
+  } catch (error) {
+    if (error instanceof Refusal) {
+      // One line, naming its own subject: a refusal a reader has to parse is a refusal that reads
+      // like a crash.
+      err.write(`${error.message}\n`);
+      return error.exitCode;
+    }
+    throw error;
+  }
+}
+
+if (process.argv[1] !== undefined && import.meta.url === `file://${process.argv[1]}`) {
+  try {
+    process.exitCode = main(process.argv.slice(2));
+  } catch (error) {
+    process.stderr.write(`certify: ${firstLine(error)}\n`);
+    process.exitCode = 1;
+  }
+}

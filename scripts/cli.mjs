@@ -1,22 +1,28 @@
 #!/usr/bin/env node
 /**
  * @file scripts/cli.mjs
- * @description THE THREE VERBS: bring the stack up, run the one scenario, take it down.
+ * @description THE VERBS: bring the stack up, run the one scenario, certify what it tested, take it down.
  *
  * ## What this file is
  *
- * The validated front-end a human types as `./bin/testenv`. It owns exactly three commands —
- * `up`, `scenario`, `down` — and each of them dispatches to the make target of the same name, with
- * the same environment, propagating its stdout, stderr and exit code. The RECIPES live in the
+ * The validated front-end a human types as `./bin/testenv`. It owns the command list below — `up`,
+ * `scenario`, `certify`, `down` — and each of them dispatches to the make target of the same name,
+ * with the same environment, propagating its stdout, stderr and exit code. The RECIPES live in the
  * `Makefile` (one place, one compose entry point); this file validates the input BEFORE a child
  * process exists, so a typo is exit 2 with nothing started rather than a half-built stack.
  *
+ * The COUNT is deliberately not written here: a sentence that says how many verbs there are is a
+ * sentence that goes stale the day one is added, and it goes stale in the one place a reader trusts.
+ * The list is the list.
+ *
  * ## What this file deliberately is NOT
  *
- * There is no ladder here, no gate, no certificate and no feature validation: this repository does
- * ONE thing — up, one multi-repository scenario, down. A verb that is not one of those three is not
- * "not yet implemented", it is refused, because a surface that keeps a fourth verb alive is a
- * surface a reader has to check against the recipe list to learn what is real.
+ * No ladder, no gate, no feature validation and no policy: this repository does ONE thing — bring the
+ * stack up, run one multi-repository scenario, WRITE DOWN what those two proved together, and take it
+ * down. `certify` records a measurement; it decides nothing about whether a change may merge, and its
+ * own page says so in words a reader cannot mistake. A verb that is not in the list is not "not yet
+ * implemented", it is refused, because a surface that keeps a stray verb alive is a surface a reader
+ * has to check against the recipe list to learn what is real.
  *
  * ## RUN_ID
  *
@@ -38,17 +44,34 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { profile } from "./run-profile.mjs";
+// The feature-name PATTERN is ONE definition, owned by the program that consumes it
+// (`scripts/certify.mjs`), and this CLI borrows it rather than keeping a second copy: two patterns
+// for one name are two answers to one question, and they drift on the day one of them is widened.
+import { FEATURE_PATTERN } from "./certify.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-/** The `--run-id` flag, spelled once: every verb derives its run identity from it. */
+/** The `--run-id` flag, spelled once in {@link FLAGS}: every verb derives its run identity from it. */
+/**
+ * Every flag any verb takes, spelled ONCE, with the KIND of value it accepts.
+ *
+ * A `value` flag takes exactly one value (`--run-id r1`, or `--run-id=r1`). A `boolean` flag takes
+ * NONE: it exists because a MODE is claimed by the flag's PRESENCE — "this tree is dirty and I know
+ * it" and "you may displace that record" are decisions, and the fact that the flag was typed is the
+ * whole of the decision. A value would invite a second spelling of one decision
+ * (`--working-tree=false`), and the second spelling is where a `false` eventually means `true`.
+ * Giving a boolean flag a value, or giving any flag twice, is misuse with nothing started.
+ */
 const FLAGS = Object.freeze({
-  "run-id": { metavar: "<id>", summary: "run an ISOLATED lane: its own project, network, ports, databases and artifacts" },
-  scenario: { metavar: "<name>", summary: "run ONE case by name (default: every case the PAIR's `scenarios/` holds)" },
+  "run-id": { kind: "value", metavar: "<id>", summary: "run an ISOLATED lane: its own project, network, ports, databases and artifacts" },
+  scenario: { kind: "value", metavar: "<name>", summary: "run ONE case by name (default: every case the PAIR's `scenarios/` holds)" },
+  feature: { kind: "value", metavar: "<name>", summary: "the feature this certificate is about — the name of its directory under the pair's evidence/" },
+  "working-tree": { kind: "boolean", summary: "certify the UNCOMMITTED bytes as they are: LOCAL-ONLY, publishable: false (required when either tree is dirty)" },
+  replace: { kind: "boolean", summary: "may displace an existing evidence/<feature>/certificate.json — both sha256 values are printed first" },
 });
 
 /**
- * THE THREE VERBS, and nothing else.
+ * THE VERBS, and nothing else.
  *
  * `target` is the make target of the same name: one owner of the recipe, two ways to reach it.
  */
@@ -93,6 +116,32 @@ export const COMMANDS = Object.freeze([
     ],
   },
   {
+    name: "certify",
+    target: "certify",
+    flags: ["run-id", "feature", "working-tree", "replace"],
+    // NO `refusalIsMisuse`. GNU make reports EVERY failed recipe as exit 2 and cannot tell a refusal
+    // from a failure, so the CLI cannot honestly claim that a `certify` recipe which exited 2 was a
+    // refusal: the invocation may have been perfectly well formed and the SUBJECT uncertifiable. A
+    // `certify` that ran and refused, or that ends NOT CERTIFIED, is therefore reported as exit 1
+    // with the accurate sentence — the invocations that ARE misuse are refused by this file before a
+    // child process exists (`--feature bad/name` and friends), and those are the exit 2s.
+    summary: "Certify what the lane tested: both tree identities, the image stamps, and a record of the scenario's verdict",
+    guarantees: [
+      "the SUBJECT is a TREE, not a commit: each component is recorded as `head`, `branch` (or `detached`), `dirty`, `diffHash` (the tracked diff against HEAD) and the untracked count, so two DIFFERENT uncommitted states are distinguishable — which is the two-agent case",
+      "the images this run built must carry the `(head, diffHash)` stamp of the tree each was built from, and `certify` READS those labels and REFUSES (exit 1, naming the component and both hashes) when one does not match: `cannot prove this image came from these bytes`",
+      "TWO MODES, and the record says which: clean trees give `mode: committed`, `publishable: true`; `--working-tree` gives `mode: working-tree`, `publishable: false`, `LOCAL-ONLY`, with the reason stated in the record — it describes bytes nobody else can reproduce, because they are not committed",
+      "a DIRTY tree without `--working-tree` is a VERDICT, not misuse: the verb stops (exit 1) and names the dirty component, its head, its diff hash and the flag that would describe those bytes honestly — naming an uncommitted tree as if it were a commit is the failure this verb exists to prevent, so it refuses to label it rather than labelling it wrong",
+      "the record lands in the PAIR at `evidence/<feature>/certificate.json` and `certificate.txt` — the pair owns its records — carrying the two identities, this core's own `tool.commit`, the scenario's exit code with its artifact path and sha256, the verdict, and a `notCovered` list with stable ids",
+      "an existing record is never overwritten as a side effect: without `--replace` the refusal prints BOTH sha256 values (the file's and the one this run would write), because a displaced record has to be an act somebody can point at",
+    ],
+    doesNot: [
+      "it does NOT prove the components' own test suites, their contracts (the MCP tool set, the env contract, the Stack API), a browser flow, or anything about a real vendor — `notCovered` names each of those in the record, so a green cannot be read as more than it is",
+      "it does not decide whether a change may merge or whether the pair is done: it records that THESE bytes brought the stack up and that the one scenario exited with this code, and `NOT CERTIFIED` is written for a red run instead of hiding it",
+      "it does not tag, rebuild or re-stamp any image: the labels are written at build time and this verb only READS them, so an image built from other bytes is a refusal and never a rebuild",
+      "it does not touch the network or a product checkout: it reads the local clones' git state and the local Docker daemon, and writes only into the pair's `evidence/`",
+    ],
+  },
+  {
     name: "down",
     target: "down",
     flags: ["run-id"],
@@ -117,27 +166,31 @@ function pad(text, width) {
   return text.length >= width ? text : text + " ".repeat(width - text.length);
 }
 
-function usageLine(command) {
-  return `testenv ${command.name}${command.flags
-    .map((name) => ` [--${name} ${FLAGS[name].metavar}]`)
-    .join("")}`;
+/** How one flag is written in a usage line: a value flag shows its metavar, a boolean shows nothing. */
+function flagLabel(name) {
+  return FLAGS[name].kind === "boolean" ? `--${name}` : `--${name} ${FLAGS[name].metavar}`;
 }
 
-/** The index: three verbs, what each one takes, and the two exit codes that are not success. */
+function usageLine(command) {
+  return `testenv ${command.name}${command.flags.map((name) => ` [${flagLabel(name)}]`).join("")}`;
+}
+
+/** The index: every verb, what each one takes, and the two exit codes that are not success. */
 export function helpText() {
   const lines = [];
-  lines.push("testenv — bring the stack up, run ONE multi-repository scenario, take it down");
+  lines.push("testenv — bring the stack up, run ONE multi-repository scenario, certify what it tested, take it down");
   lines.push("");
   lines.push("  usage:  testenv <command> [flags]");
   lines.push("          testenv help [<command>]      this index, or one command's page");
   lines.push("          testenv <command> --help      the same page");
   lines.push("");
-  lines.push("  Three verbs, and that is the whole surface. Each one dispatches to the make target of the");
-  lines.push("  same name (one owner of the recipe, one compose entry point) and propagates its exit code.");
+  lines.push("  The verbs below are the whole surface. Each one dispatches to the make target of the same");
+  lines.push("  name (one owner of the recipe, one compose entry point) and propagates its exit code.");
   lines.push("");
   lines.push("  THE RUN");
   lines.push("    ./bin/testenv up          bring the stack up and seed its Stack");
   lines.push("    ./bin/testenv scenario    run the one multi-repository case against it");
+  lines.push("    ./bin/testenv certify     write down what those two proved together, and what they did not");
   lines.push("    ./bin/testenv down        stop and remove the containers and the network, keeping volumes");
   lines.push("");
   lines.push("  RUN_ID=<id> isolates a lane: its own project, network, subnet, published ports, databases,");
@@ -149,7 +202,11 @@ export function helpText() {
     lines.push(`        ${command.summary}`);
   }
   lines.push("");
-  lines.push("  flags are validated: --run-id <id>, --scenario <name>. Anything else is refused.");
+  lines.push(
+    `  flags are validated: ${Object.keys(FLAGS)
+      .map((name) => flagLabel(name))
+      .join(", ")}. Anything else is refused.`,
+  );
   lines.push("");
   lines.push("  EXIT CODES");
   lines.push("    0  the command's child exited 0");
@@ -170,9 +227,9 @@ export function commandHelp(command) {
     lines.push("  flags: none. Anything else is refused with exit 2.");
   } else {
     lines.push("  flags");
-    const width = command.flags.reduce((widest, name) => Math.max(widest, `--${name} ${FLAGS[name].metavar}`.length + 2), 24);
+    const width = command.flags.reduce((widest, name) => Math.max(widest, flagLabel(name).length + 2), 24);
     for (const name of command.flags) {
-      lines.push(`    ${pad(`--${name} ${FLAGS[name].metavar}`, width)}${FLAGS[name].summary}`);
+      lines.push(`    ${pad(flagLabel(name), width)}${FLAGS[name].summary}`);
     }
   }
   lines.push("");
@@ -201,7 +258,7 @@ function refusal(name) {
     return b.startsWith(a.slice(0, 2)) || a.startsWith(b.slice(0, 2));
   }).map((command) => command.name);
   const hint = suggestions.length === 0 ? "" : `\n  did you mean: ${suggestions.join(", ")}?`;
-  return `testenv: '${name}' is not a command.${hint}\n  the three verbs are: ${COMMANDS.map((command) => command.name).join(", ")} — run 'testenv help'`;
+  return `testenv: '${name}' is not a command.${hint}\n  the verbs are: ${COMMANDS.map((command) => command.name).join(", ")} — run 'testenv help'`;
 }
 
 /**
@@ -239,12 +296,21 @@ export function parse(argv, baseEnv = process.env) {
     const inline = equals === -1 ? undefined : argument.slice(equals + 1);
     const spec = FLAGS[name];
     if (spec === undefined) {
-      throw new UsageError(`testenv: '${name}' is not a flag.\n  the flags are: --run-id, --scenario`);
+      throw new UsageError(`testenv: '${name}' is not a flag.\n  the flags are: ${Object.keys(FLAGS).map((flag) => `--${flag}`).join(", ")}`);
     }
     if (!command.flags.includes(name)) {
       throw new UsageError(`testenv: '${command.name}' does not take '--${name}'.\n  ${command.name} takes: ${command.flags.map((flag) => `--${flag}`).join(", ")}`);
     }
     if (provided.has(name)) throw new UsageError(`testenv: '--${name}' was given twice; say it once`);
+    if (spec.kind === "boolean") {
+      // A mode is claimed by the flag BEING THERE. A value would be a second spelling of the same
+      // decision, so one is refused rather than read as "off".
+      if (inline !== undefined) {
+        throw new UsageError(`testenv: '--${name}' takes no value — it claims a mode by being present, and a value would be a second way to spell the same decision`);
+      }
+      provided.set(name, true);
+      continue;
+    }
     const value = inline ?? rest[(index += 1)];
     if (value === undefined || value === "") {
       throw new UsageError(`testenv: '--${name}' needs a value: --${name} ${spec.metavar}`);
@@ -277,6 +343,23 @@ export function parse(argv, baseEnv = process.env) {
     }
     env.SCENARIO = scenario;
   }
+  // CERTIFY'S INPUTS travel as the environment the recipe already reads, exactly as `RUN_ID` and
+  // `SCENARIO` do. `--feature` is validated HERE, in the same shape as those two, and with the
+  // pattern borrowed from the program that consumes it: a name that could carry `/` or `..` would let
+  // one certificate be written over another or outside the pair's `evidence/`, so it is refused
+  // BEFORE a child process exists. That is what makes it exit 2, like `--run-id`, instead of a
+  // refusal somewhere inside a recipe.
+  const feature = provided.get("feature");
+  if (feature !== undefined) {
+    if (!FEATURE_PATTERN.test(feature)) {
+      throw new UsageError(
+        `testenv: --feature '${feature}' is not a usable feature name — a feature is letters, digits, '.', '-' and '_' starting with a letter or digit, so it can never escape the pair's evidence/\n  nothing was started`,
+      );
+    }
+    env.CERTIFY_FEATURE = feature;
+  }
+  if (provided.get("working-tree") === true) env.CERTIFY_WORKING_TREE = "1";
+  if (provided.get("replace") === true) env.CERTIFY_REPLACE = "1";
 
   return { kind: "dispatch", command, env };
 }
