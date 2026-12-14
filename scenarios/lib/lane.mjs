@@ -5,9 +5,12 @@
  *
  * ## What this file is, and what it deliberately is NOT
  *
- * The cases in `scenarios/` are REAL `node:test` files, run by node's own runner.
- * There is no scenario DSL and no second runner here: a case is a test file, `test()` is a case, and
- * `node --test` decides.
+ * The cases are REAL `node:test` files, and they live in the PAIR — in the `scenarios/` directory
+ * inside the pair directory the selector chose — never in this tree: this repository is FROZEN for
+ * authoring, and its `AGENTS.md` names the pair's `AGENTS.md` as the document to read before writing
+ * a case. What stays here is the MACHINERY: this file, and the lane it speaks to. There is no
+ * scenario DSL and no second runner: a case is a test file, `test()` is a case, and `node --test`
+ * decides.
  *
  * What a test file needs and should not re-derive is the LANE: which URL the backend answers on,
  * which Host its origin policy accepts, how a JSON-RPC `tools/call` is framed, how to poll a job
@@ -29,8 +32,8 @@
  * PUBLIC interface — an MCP tool call, an HTTP route, one read-only query, a bounded poll. It offers
  * nothing that reaches internal storage, opens a database connection of its own, or imports product
  * code. A helper that did would be a defect and not a convenience: a case that asserts through
- * internals stops asserting what a consumer sees. `scenarios/README.md` states the same rule for
- * whoever writes the next case.
+ * internals stops asserting what a consumer sees. `scenarios/README.md` states the same rule and
+ * points at the pair's `AGENTS.md`, which is where a case's authoring contract now lives.
  *
  * ## Every endpoint is DERIVED, and an underivable one REFUSES
  *
@@ -51,9 +54,29 @@
  * policy accepts — the run's static address and the container port — while still connecting to the
  * published loopback port.
  *
+ * ## WHERE A CASE IS FOUND, and the three states a directory has
+ *
+ * The case directory is the PAIR's, and it is DERIVED through the joined door: `resolvePairRoot()`
+ * answers the directory the pair selector chose, and {@link caseDirectory} joins it onto this
+ * checkout's root and onto {@link PAIR_SCENARIOS_DIRECTORY}. Nothing here spells a path.
+ *
+ * And a directory that holds no case is answered as THREE states, never one — the same rule
+ * `scripts/pack.mjs` keeps about a `pairs/` location: ABSENT (there is no such directory), EMPTY (it
+ * exists and holds no `*`.test.mjs` file) and UNREADABLE (it exists and cannot be listed). Collapsing
+ * them into "no names" is how a launcher reports an EMPTY GREEN about zero cases, which is the worst
+ * sentence a test harness can print: `run` and `list` REFUSE on all three, each with its own
+ * sentence naming the resolved absolute directory, and each saying that nothing was measured.
+ *
+ * ## The lane reaches a PAIR-side case through ONE exported path
+ *
+ * A case lives in another repository, so `./lib/lane.mjs` does not resolve from it. There is no
+ * guessed relative path and no second copy of this library: {@link runnerEnvironment} — the ONE place
+ * the child's environment is built — exports `TESTENV_LANE`, this file's absolute path, and the case
+ * imports THAT.
+ *
  * ## CLI
  *
- *   node scenarios/lib/lane.mjs list                # the case FILES under scenarios/, by name
+ *   node scenarios/lib/lane.mjs list                # the case FILES in the PAIR's scenarios/, by name
  *
  * (`signIn` is not a subcommand: it mints a session for a CASE, and a shell invocation has nothing to
  * present it to.)
@@ -61,32 +84,45 @@
  *   node scenarios/lib/lane.mjs check               # derive every endpoint and print them; refuse if one is missing
  *   node scenarios/lib/lane.mjs --artifacts-dir     # create and print this run's artifact directory
  *
- * `run` is a LAUNCHER, not a runner: it validates the invocation, derives the report path, and then
- * `spawn`s node's own `--test` over `scenarios/*.test.mjs`, propagating its exit code. The report is
- * the RUNNER'S OWN (`--test-reporter=junit`, honouring the flags the installed Node supports), and
- * it lands in the run's artifact directory — red runs included, because a red run's report is the
- * only evidence of what it saw.
+ * `run` is a LAUNCHER, not a runner: it validates the population and the invocation, derives the
+ * report path, and then `spawn`s node's own `--test` over the PAIR's case files, propagating its exit
+ * code. The report is the RUNNER'S OWN (`--test-reporter=junit`, honouring the flags the installed
+ * Node supports), and it lands in the run's artifact directory — red runs included, because a red
+ * run's report is the only evidence of what it saw.
  *
  * Exit: 0 green (or listed/checked), 1 a case failed or the transport did, 2 misuse — an unknown
- * case, an unknown argument, or an endpoint that cannot be derived. Nothing is started on 2.
+ * case, an unknown argument, an endpoint that cannot be derived, or a pair whose case directory
+ * holds no case at all. Nothing is measured and nothing is started on 2.
  */
 
 import { spawnSync } from "node:child_process";
 import nodeHttp from "node:http";
-import { mkdirSync, readdirSync } from "node:fs";
+import { mkdirSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 // The Stack API's ONE reader, imported from the program that also runs inside the `server` container:
 // the route, the body's member names, the id member and the statuses below are READ, never spelled here,
 // so a swap edits `contracts/stack-api.json` and neither this CORE library nor that program.
 import { loadStackApi } from "../../scripts/seed-stack.mjs";
-import { resolvePairPath } from "../../scripts/pack.mjs";
+import { resolvePairPath, resolvePairRoot } from "../../scripts/pack.mjs";
 import { pairView } from "../../scripts/pair.mjs";
 import { BACKEND_CONTAINER_PORT, profile, REPO_ROOT } from "../../scripts/run-profile.mjs";
 
-/** The suffix that makes a file under `scenarios/` a case file rather than a document. */
+/** The suffix that makes a file under the pair's `scenarios/` a case file rather than a document. */
 export const CASE_SUFFIX = ".test.mjs";
+
+/**
+ * The PAIR-side subdirectory the cases live in, and WHY it is a constant of THIS repository.
+ *
+ * It is deliberately not an eighth path role in the pair's `pack.yaml`: the role vocabulary is CLOSED
+ * at the seven `scripts/pack.mjs` declares, and a role is a path the PAIR declares and this repository
+ * resolves — a case directory is neither. It travels WITH the pair by construction (it is a
+ * subdirectory of the selected pair root), so no descriptor has to declare it and no pair has to
+ * change to hold cases. The directory is derived, never typed: {@link resolvePairRoot} answers the
+ * selected pair root and this name is joined onto it.
+ */
+export const PAIR_SCENARIOS_DIRECTORY = "scenarios";
 
 /** One request's own ceiling, so a dead endpoint fails instead of holding a case open. */
 const REQUEST_TIMEOUT_MS = 60_000;
@@ -113,18 +149,111 @@ export class LaneRefusal extends Error {
   }
 }
 
-/** The case files under `scenarios/`, by name. Sorted, so two runs report the same order. */
-export function caseNames(directory = path.join(REPO_ROOT, "scenarios")) {
+/**
+ * THE PAIR's case directory, absolute.
+ *
+ * Derived through the JOINED door and never spelled: `resolvePairRoot()` answers the directory the
+ * pair selector chose (this checkout's own `pairs/<name>/`, the sibling `pairs/<name>/` beside it, or
+ * `TESTENV_PACK`), and the answer is relative to THIS repository's root, so it is joined here. The
+ * returned path is absolute because that is what a caller can act on and what a refusal must name.
+ *
+ * A pair the selector cannot answer is a REFUSAL naming the selector's own sentence, never a fallback
+ * to this repository's directory: a lane pointed at a pair that is not there measures nothing.
+ *
+ * @param {{env?: NodeJS.ProcessEnv}} [options]
+ * @returns {string} absolute path
+ */
+export function caseDirectory(options = {}) {
+  const env = options.env ?? process.env;
+  let pairRoot;
+  try {
+    pairRoot = resolvePairRoot({ root: REPO_ROOT, env });
+  } catch (error) {
+    throw new LaneRefusal(
+      `the pair selector names no directory, so the case directory cannot be named (${error.message}). Nothing was started`,
+    );
+  }
+  return path.join(REPO_ROOT, pairRoot, PAIR_SCENARIOS_DIRECTORY);
+}
+
+/**
+ * THE POPULATION of one case directory: what it holds, and — when it holds nothing — WHY.
+ *
+ * The three non-`ok` kinds are three different facts about a lane, and they are answered apart on
+ * purpose: a directory that does not EXIST is a pair that carries no cases, an EMPTY one is a pair
+ * that carries the directory and no file, and an UNREADABLE one is a pair nobody could look inside.
+ * Reading the third as the second is how a launcher prints an empty green about zero cases.
+ *
+ * @param {string} [directory] absolute; the pair's case directory when omitted
+ * @returns {{directory: string, names: string[], kind: "ok"|"absent"|"empty"|"unreadable", detail: string}}
+ */
+export function casePopulation(directory = caseDirectory()) {
+  let stat;
+  try {
+    stat = statSync(directory);
+  } catch (error) {
+    // ENOENT/ENOTDIR is "there is nothing here"; any other failure is "nobody could look", which is a
+    // different sentence and must not become the same one.
+    const absent = error.code === "ENOENT" || error.code === "ENOTDIR";
+    return {
+      directory,
+      names: [],
+      kind: absent ? "absent" : "unreadable",
+      detail: absent ? "does not exist" : `cannot be read (${error.message})`,
+    };
+  }
+  if (!stat.isDirectory()) {
+    return { directory, names: [], kind: "absent", detail: "is not a directory" };
+  }
   let entries;
   try {
     entries = readdirSync(directory, { withFileTypes: true });
-  } catch {
-    return [];
+  } catch (error) {
+    return { directory, names: [], kind: "unreadable", detail: `cannot be listed (${error.message})` };
   }
-  return entries
+  const names = entries
     .filter((entry) => entry.isFile() && entry.name.endsWith(CASE_SUFFIX))
     .map((entry) => entry.name.slice(0, -CASE_SUFFIX.length))
     .sort();
+  if (names.length === 0) {
+    return { directory, names, kind: "empty", detail: `exists and holds no \`*${CASE_SUFFIX}\` file` };
+  }
+  return { directory, names, kind: "ok", detail: `exists and holds ${names.length} case file(s)` };
+}
+
+/**
+ * The REFUSAL for a case directory that holds no case: one sentence per STATE, each naming the
+ * resolved absolute directory and each saying that nothing was measured.
+ *
+ * It returns the message rather than printing it, because the two commands that refuse here are not
+ * the only readers a future one will have, and a sentence built inline is a sentence that drifts.
+ *
+ * @param {{directory: string, kind: string, detail: string}} population
+ * @returns {LaneRefusal}
+ */
+function populationRefusal(population) {
+  const { directory, kind, detail } = population;
+  if (kind === "absent") {
+    return new LaneRefusal(
+      `the pair's case directory ${directory} ${detail}, so there is no case to run: the cases live in the PAIR, and a pair that carries no \`${PAIR_SCENARIOS_DIRECTORY}/\` directory carries none. NOTHING was measured — not one case could be looked for — and nothing was started`,
+    );
+  }
+  if (kind === "empty") {
+    return new LaneRefusal(
+      `the pair's case directory ${directory} ${detail}, so there is no case to run: the directory is there and the case FILE is not. NOTHING was measured, and a pair with no case is not a green lane — nothing was started`,
+    );
+  }
+  if (kind === "unreadable") {
+    return new LaneRefusal(
+      `the pair's case directory ${directory} ${detail}, so whether it holds a case is UNKNOWN: a directory nobody could list is not an empty one. NOTHING was measured and nothing was started`,
+    );
+  }
+  throw new Error(`casePopulation answered kind "${kind}", which is not a refusal state`);
+}
+
+/** The case files under the pair's case directory, by name. Sorted, so two runs report the same order. */
+export function caseNames(directory = caseDirectory()) {
+  return casePopulation(directory).names;
 }
 
 // ---------------------------------------------------------------------------------------
@@ -952,9 +1081,16 @@ export function reporterSupport() {
 }
 
 /**
- * The environment the RUNNER gets.
+ * The environment the RUNNER gets: this file's own absolute path, and one variable removed.
  *
- * MEASURED, and it is why this function exists: a `node --test` child that inherits
+ * `TESTENV_LANE` IS EXPORTED HERE because the runner's environment is built in exactly ONE place, and
+ * a case now lives in the PAIR: `./lib/lane.mjs` does not resolve from another repository, and a
+ * relative guess or a second copy of this library would be the two ways that stays broken. So the
+ * child is handed this file's ABSOLUTE PATH (`fileURLToPath`, never a `file:` URL — no exported
+ * variable in this repository carries a URL, and `scripts/compose.sh` hands its children an absolute
+ * `TESTENV_ROOT` for the same reason). A case imports it and refuses loudly when it is absent.
+ *
+ * MEASURED, and it is why the removal below exists: a `node --test` child that inherits
  * `NODE_TEST_CONTEXT` believes it IS a test child and SKIPS every file it was given — printing
  * "skipping running files" and exiting 0. A launcher that propagated it would report GREEN about zero
  * cases, which is the worst failure this repository knows how to have. So one variable is removed
@@ -967,6 +1103,7 @@ export function reporterSupport() {
 export function runnerEnvironment(env = process.env) {
   const clean = { ...env };
   delete clean.NODE_TEST_CONTEXT;
+  clean.TESTENV_LANE = fileURLToPath(import.meta.url);
   return clean;
 }
 
@@ -1003,16 +1140,26 @@ function usage(stream) {
       "       node scenarios/lib/lane.mjs check",
       "       node scenarios/lib/lane.mjs --artifacts-dir",
       "",
-      "  a CASE is a real node:test file under scenarios/ (`<name>.test.mjs`), run by node's own runner",
-      "  exit: 0 green (or listed/checked), 1 a case failed, 2 misuse or an endpoint that cannot be derived",
+      "  a CASE is a real node:test file in the PAIR's scenarios/ (`<name>.test.mjs`), run by node's own runner",
+      "  the cases live in the PAIR this run's selector chose; this checkout holds the lane they import",
+      "  exit: 0 green (or listed/checked), 1 a case failed, 2 misuse, an underivable endpoint,",
+      "        or a pair whose scenarios/ holds no case file — nothing is measured on 2",
       "",
     ].join("\n"),
   );
 }
 
-/** `check`: derive every endpoint and PRINT it, so a refusal names what is missing. */
-function checkCommand(env) {
+/**
+ * `check`: derive every endpoint and PRINT it, so a refusal names what is missing — plus the case
+ * directory it resolved and the population it read, so a run states WHERE it looked.
+ *
+ * @param {NodeJS.ProcessEnv} env
+ * @param {{directory: string, names: string[], kind: string, detail: string}} [known] the population
+ *   `run` already read, so one invocation does not list the same directory twice
+ */
+function checkCommand(env, known = undefined) {
   const map = endpoints(env);
+  const population = known ?? casePopulation(caseDirectory({ env }));
   console.log(`lane: RUN_ID=${map.runId} — endpoints derived by scripts/run-profile.mjs, roles resolved through repositories/manifest.yaml`);
   for (const role of ["backend", "frontend"]) {
     const entry = map[role];
@@ -1023,49 +1170,73 @@ function checkCommand(env) {
     );
   }
   console.log(`  artifacts=${path.relative(REPO_ROOT, map.artifacts)} (the collector's own directory)`);
+  console.log(`  cases=${population.directory} (the PAIR's ${PAIR_SCENARIOS_DIRECTORY}/ — ${population.detail})`);
   return 0;
 }
 
-/** `list`: the case files, by name — the population it measured is printed with it. */
-function listCommand(directory) {
-  const names = caseNames(directory);
-  console.log(`lane: ${names.length} case file(s) — every \`*${CASE_SUFFIX}\` file under ${path.relative(REPO_ROOT, directory) || directory}/`);
-  if (names.length === 0) {
-    console.log("  (none: a case is one test file, and this tree has none yet)");
-    return 0;
+/** A refusal printed as the misuse it is, and its exit code — the ONE place the 2 is decided. */
+function refusalExit(error) {
+  if (!(error instanceof LaneRefusal)) throw error;
+  console.error(`lane: REFUSE — ${error.message}`);
+  return 2;
+}
+
+/**
+ * `list`: the case files in the PAIR's directory, by name — the absolute directory and the population
+ * it measured are printed with them, and a directory holding no case is a REFUSAL, not an empty list.
+ */
+function listCommand(env) {
+  let directory;
+  try {
+    directory = caseDirectory({ env });
+  } catch (error) {
+    return refusalExit(error);
   }
-  const width = Math.max(...names.map((name) => name.length));
-  for (const name of names) console.log(`  ${name.padEnd(width)}  scenarios/${name}${CASE_SUFFIX}`);
+  const population = casePopulation(directory);
+  if (population.kind !== "ok") return refusalExit(populationRefusal(population));
+  console.log(
+    `lane: ${population.names.length} case file(s) in ${population.directory} — the PAIR's ${PAIR_SCENARIOS_DIRECTORY}/, measured here and run from this checkout`,
+  );
+  const width = Math.max(...population.names.map((name) => name.length));
+  for (const name of population.names) {
+    console.log(`  ${name.padEnd(width)}  ${path.join(population.directory, `${name}${CASE_SUFFIX}`)}`);
+  }
   return 0;
 }
 
 /** `run [<name>]`: node's own runner over one case, or every case, with the report beside them. */
-function runCommand(name, directory, env) {
-  // THE INVOCATION IS CHECKED BEFORE ANYTHING RUNS: an unknown case is misuse, and the derivation
-  // is validated first so an underivable endpoint is refusal (2) instead of a red case (1).
-  const names = caseNames(directory);
-  if (name !== null && !names.includes(name)) {
+function runCommand(name, env) {
+  // THE POPULATION AND THE INVOCATION ARE CHECKED BEFORE ANYTHING RUNS. A pair with no case file is
+  // not a failed check — no child ever ran — so it is misuse (2), and it is decided BEFORE an endpoint
+  // is derived: a lane that holds no case cannot be blamed for a red.
+  let directory;
+  try {
+    directory = caseDirectory({ env });
+  } catch (error) {
+    return refusalExit(error);
+  }
+  const population = casePopulation(directory);
+  if (population.kind !== "ok") return refusalExit(populationRefusal(population));
+  if (name !== null && !population.names.includes(name)) {
     console.error(
-      `lane: REFUSE — there is no case "${name}" (${path.join(path.relative(REPO_ROOT, directory) || ".", `${name}${CASE_SUFFIX}`)} does not exist).`,
+      `lane: REFUSE — there is no case "${name}" in the PAIR's case directory ${population.directory} (${path.join(population.directory, `${name}${CASE_SUFFIX}`)} does not exist).`,
     );
-    console.error(`  available: ${names.length === 0 ? "(none)" : names.join(", ")}`);
+    console.error(`  available: ${population.names.join(", ")}`);
     console.error("  nothing was read from the lane and nothing was started");
     return 2;
   }
   try {
-    checkCommand(env);
+    // The derivation is validated next, so an underivable endpoint is refusal (2) instead of a red
+    // case (1) — and the population already read is handed over, so the directory is listed once.
+    checkCommand(env, population);
   } catch (error) {
-    if (!(error instanceof LaneRefusal)) throw error;
-    console.error(`lane: REFUSE — ${error.message}`);
-    return 2;
+    return refusalExit(error);
   }
 
-  const files = name === null ? names.map((entry) => path.join(directory, `${entry}${CASE_SUFFIX}`)) : [path.join(directory, `${name}${CASE_SUFFIX}`)];
-  if (files.length === 0) {
-    console.error(`lane: REFUSE — there is no case under ${path.relative(REPO_ROOT, directory) || directory}/`);
-    console.error("  nothing was started");
-    return 2;
-  }
+  const files =
+    name === null
+      ? population.names.map((entry) => path.join(directory, `${entry}${CASE_SUFFIX}`))
+      : [path.join(directory, `${name}${CASE_SUFFIX}`)];
 
   const label = name === null ? "all" : name;
   const report = path.join(artifactDirectory(env), `scenario-${label}-junit.xml`);
@@ -1100,7 +1271,6 @@ function runCommand(name, directory, env) {
 export function main(argv, env = process.env) {
   const tokens = argv.flatMap((argument) => argument.split(/\s+/)).filter((token) => token !== "");
   const [command, ...rest] = tokens;
-  const directory = path.join(REPO_ROOT, "scenarios");
 
   if (command === undefined) {
     usage(process.stderr);
@@ -1132,7 +1302,7 @@ export function main(argv, env = process.env) {
       usage(process.stderr);
       return 2;
     }
-    return listCommand(directory);
+    return listCommand(env);
   }
 
   if (command === "check") {
@@ -1161,7 +1331,7 @@ export function main(argv, env = process.env) {
       console.error("  nothing was read from the lane and nothing was started");
       return 2;
     }
-    return runCommand(name, directory, env);
+    return runCommand(name, env);
   }
 
   console.error(`lane: REFUSE — '${command}' is not a subcommand; there are three: list, run, check`);

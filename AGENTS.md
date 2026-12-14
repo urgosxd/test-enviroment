@@ -1,5 +1,12 @@
 # testenv repository contract
 
+> **THIS REPOSITORY IS FROZEN FOR AUTHORING.** No case is written here any more, and no rule about
+> how a case is written lives here. All authoring — the cases themselves and the rules for writing
+> them — happens in the PAIR: read
+> `/home/urgosxd/Desktop/ofk/pairs/llmwiki-agentdoc/AGENTS.md` **before** you write a case. What this
+> repository keeps is the machinery: the derivation, the compose door, the CLI and the lane library
+> the cases import (`scenarios/lib/lane.mjs`).
+
 This repository holds **only the system-test environment**, and it does exactly one thing:
 `./bin/testenv up`, `./bin/testenv scenario`, `./bin/testenv down`. One multi-repository scenario,
 nothing else. There is no certificate ladder, no gate and no feature validation here; the history
@@ -13,6 +20,13 @@ it. Preserve that boundary: everything the stack is made of (the compose entry, 
 files, the repository manifest, the provider stub with its cassettes, the Stack API document) belongs
 to the pair, and everything that decides HOW it is run belongs here.
 
+**A case is a file of the PAIR**, under its own `scenarios/<contrato>.test.mjs`. `scenario` resolves
+that directory through the pair selector (`resolvePairRoot()` in `scripts/pack.mjs`), runs the case
+files it finds there, and hands the child the lane's absolute path as `TESTENV_LANE` so a case in
+another repository imports this checkout's machinery. A pair whose `scenarios/` does not exist, is
+empty, or cannot be read is REFUSED with exit 2 and one sentence per state — a directory nobody could
+look at is never an empty green.
+
 The two product repositories are **read-only inputs** named by the pair's manifest
 (`/home/urgosxd/Desktop/ofk/llm-wiki-compiler` and `/home/urgosxd/Desktop/ofk/AgentDocumentor`).
 Never write into them, never check them out, never move their HEAD: the backend is pinned at
@@ -20,6 +34,10 @@ Never write into them, never check them out, never move their HEAD: the backend 
 
 ## Hard rules
 
+- **Authoring happens in the PAIR, never here.** A new case is a file under the pair's `scenarios/`,
+  and the contract for writing one is the pair's `AGENTS.md`. What stays here is the lane library
+  (`scenarios/lib/lane.mjs`) — machinery, imported by the cases through `TESTENV_LANE` — plus the
+  derivation and the CLI. Adding a case to this tree would be adding one to a frozen repository.
 - **Three verbs, and only three.** `scripts/cli.mjs`'s command table holds `up`, `scenario` and
   `down`; the `Makefile` holds exactly the recipes they call. A new verb is a decision about what
   this repository is, not a convenience — do not add one to serve a single investigation.
@@ -42,8 +60,10 @@ Never write into them, never check them out, never move their HEAD: the backend 
 ## Evidence of a run
 
 A successful bring-up writes the seeded Stack id to `artifacts/<run>/stack-id.txt`; the scenario
-writes the runner's own JUnit report to `artifacts/<run>/scenario-*.xml`, red runs included. Both are
-gitignored output.
+writes the runner's own JUnit report to `artifacts/<run>/<UTC stamp>/scenario-<label>-junit.xml` —
+`<label>` is `all` for every case and the case's name for one — red runs included. `<run>` is the
+DERIVED project name, not the `--run-id` value as typed (`--run-id freeze` derives `testenv-freeze-48`).
+Both are gitignored output.
 
 ## Memory of why things are the way they are
 

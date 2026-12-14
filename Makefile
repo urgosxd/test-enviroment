@@ -111,9 +111,11 @@ up: repos
 repos:
 	@node scripts/repositories.mjs clone
 
-# THE ONE CASE. A scenario is a REAL `node:test` file under `scenarios/`, run by node's own runner
-# against this run's live lane. `scenarios/lib/lane.mjs` derives the endpoints, validates the
-# invocation, derives the report path and spawns the runner. `SCENARIO=<name>` runs one case.
+# THE ONE CASE, and it lives in the PAIR: a scenario is a REAL `node:test` file under the pair's
+# `scenarios/`, run by node's own runner against this run's live lane. `scenarios/lib/lane.mjs` in
+# THIS checkout derives the endpoints, finds the case files in the pair the selector chose, validates
+# the invocation, derives the report path and spawns the runner (exporting its own absolute path as
+# `TESTENV_LANE`). `SCENARIO=<name>` runs one case, outside `--scenario <name>` on the CLI.
 scenario:
 	@node scenarios/lib/lane.mjs run $(SCENARIO)
 

@@ -44,7 +44,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 /** The `--run-id` flag, spelled once: every verb derives its run identity from it. */
 const FLAGS = Object.freeze({
   "run-id": { metavar: "<id>", summary: "run an ISOLATED lane: its own project, network, ports, databases and artifacts" },
-  scenario: { metavar: "<name>", summary: "run ONE case by name (default: every case under scenarios/)" },
+  scenario: { metavar: "<name>", summary: "run ONE case by name (default: every case the PAIR's `scenarios/` holds)" },
 });
 
 /**
@@ -80,11 +80,14 @@ export const COMMANDS = Object.freeze([
     refusalIsMisuse: true,
     summary: "Run the ONE multi-repository scenario against this run's live lane",
     guarantees: [
-      "`scenarios/lib/lane.mjs` derives every endpoint from `RUN_ID` and the pair's manifest and then runs `node --test` over the case files, propagating the runner's exit code",
+      "the cases are DISCOVERED IN THE PAIR: `scenarios/lib/lane.mjs` resolves the pair's own `scenarios/` directory through the pair selector (the same selection `up` reads), lists the case files there and runs `node --test` over them, propagating the runner's exit code",
+      "it derives every endpoint from `RUN_ID` and the pair's manifest, and hands the child the lane's ABSOLUTE path as `TESTENV_LANE`, so a case in another repository imports the machinery without guessing a relative path",
+      "it prints the resolved case directory and the population it read, absolutely, so a run states WHERE it looked",
       "the runner's own JUnit report is written into the run's artifact directory, red runs included",
-      "`--scenario <name>` runs one case and refuses an unknown name (exit 2) with nothing read from the lane",
+      "`--scenario <name>` runs one case and refuses an unknown name (exit 2), naming the directory it looked in, with nothing read from the lane",
     ],
     doesNot: [
+      "it does not report an empty green: a pair whose `scenarios/` does not exist, is empty, or cannot be read is REFUSED with exit 2 and a sentence per state — no child ran, so nothing was measured",
       "it does not start the stack: with the lane down the case fails, and that failure is the evidence",
       "it does not decide whether the products are correct beyond the one fact the case asserts — the case header states what it proves and what it does not",
     ],

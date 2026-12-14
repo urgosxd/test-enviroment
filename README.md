@@ -26,17 +26,23 @@ Two repositories, and this is the one without any product code:
 
 ```
 ofk/
-├── test-wiki-agent/                 THIS repository — the machinery
-├── pairs/llmwiki-agentdoc/          the PAIR — its own git repository: compose, env files,
-│                                    the repository manifest and the provider stub
+├── test-wiki-agent/                 THIS repository — the machinery, FROZEN for authoring
+├── pairs/llmwiki-agentdoc/          the PAIR — its own git repository: the cases in `scenarios/`,
+│                                    the compose entry and includes, the env files, the repository
+│                                    manifest and the provider stub
 ├── llm-wiki-compiler/               product, read-only input (the backend)
 └── AgentDocumentor/                 product, read-only input (the frontend)
 ```
 
 The pair decides **what the stack is made of**: `scripts/compose.sh` asks the pair's own `pack.yaml`
 for the compose file it must render and for the Stack API document `up` seeds through. This
-repository owns the derivation, the compose door, the launcher and the one case; it tracks no byte
-of the pair.
+repository owns the derivation, the compose door, the launcher and the lane library; it tracks no
+byte of the pair.
+
+**The CASES live in the pair**, in its own `scenarios/`: `./bin/testenv scenario` resolves that
+directory through the pair selector, and the lane's absolute path reaches the child as
+`TESTENV_LANE`. This repository is frozen for authoring — the rules for writing a case are in the
+pair's `AGENTS.md`.
 
 The products' paths, refs and vocabulary are declared once, in the pair's
 `repositories/manifest.yaml`, and every build context and bind mount interpolates from it. The
@@ -72,11 +78,13 @@ process reads once at startup, so a previous run's mode must not survive.
 
 ## The one scenario
 
-`scenarios/frontend-ingest-agrees-with-backend.test.mjs` — the frontend starts an ingest, the backend
-does the work, and the same document is read back through the backend's own MCP surface and one
-read-only query: same job, same source, same slug. Its header states what it proves and what it does
-not. `scenarios/lib/lane.mjs` is the only thing that knows how to talk to a running lane, and its
-report lands in `artifacts/<run>/scenario-*.xml` — red runs included.
+`pairs/llmwiki-agentdoc/scenarios/frontend-ingest-agrees-with-backend.test.mjs` — a file of the PAIR,
+run from this checkout — the frontend starts an ingest, the backend does the work, and the same
+document is read back through the backend's own MCP surface and one read-only query: same job, same
+source, same slug. Its header states what it proves and what it does not. `scenarios/lib/lane.mjs`
+stays here, because it is the only thing that knows how to talk to a running lane, and its report
+lands in `artifacts/<run>/scenario-*.xml` — red runs included. A pair whose `scenarios/` holds no
+case file is REFUSED (exit 2), never reported as an empty green.
 
 ## Journal
 
