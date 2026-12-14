@@ -1877,3 +1877,84 @@ refusal) · `git -C pair checkout --` (0) · pair status + HEAD (0) · `./bin/te
 (**0**) · `ls -la`/`sha256sum`/schema+tool.commit reads (0) · `docker image inspect` ×3 (0) ·
 `docker ps` (0) · `sha256sum` of the artifact (0) · final state reads on the four repositories (0).
 Scratch logs live in `/tmp/t4-proof4/` (`wt.log`, `clean.log`), outside every repository.
+
+L20 — THE FINAL RE-CERTIFICATION AT `48ce4ae`, AND THE DELIVERY LEFT IN THE STATE ITS OWN RECORD DESCRIBES.
+Both records on disk carried `tool.commit ce8eb7d` and were therefore refused by the equality rule (S5c);
+they were RE-TAKEN here, in this unit, at `48ce4aeeaaef0a9c84196304dba714f35b9fcdec` — the head that
+carries L19 — and nothing from any earlier run was reused. The core HEAD did not move: no commit, no
+amend, no rebase, no `git add`, no stash; the only write in this repository is this entry. Every
+`./bin/testenv` invocation carried `TESTENV_PACK=/home/urgosxd/Desktop/ofk/pairs/llmwiki-agentdoc`.
+ORDER MATTERS AND WAS OBSERVED: the PUBLISHABLE record was taken FIRST, while both components were still
+clean, and the LOCAL-ONLY record second, after the two deliberate edits — because mode `committed` requires
+clean trees and mode `working-tree` requires the opposite.
+1. THE PUBLISHABLE RECORD. `./bin/testenv certify --feature two-agents-clean --replace` → **exit 0**,
+`mode committed`, `publishable: true`, plan printing both components `dirty=no changed=0 untracked=0
+diffHash=sha256:e3b0c44298fc1c14` and the pair clean with `evidence/` excluded; stamps phase
+`testenv/llmwiki:local diff=sha256:e3b0c44298fc1c14`, `testenv/agentdoc-server:local diff=sha256:e3b0c44298fc1c14`,
+`ignored: provider-stub (not a component this manifest declares)`; scenario 3/3, artifact
+`artifacts/20261214T213943Z/scenario-all-junit.xml`
+(`sha256:f1693623601469c1bf30c67530e6dea1c74ef3c4b0671d429f2665c1cc091b07`). The record is
+`sha256:edb28ba7f2b3367de30ef0fb70b734467e3ffe1d3a0d669ece25f0f0a64fa941` — printed by `certify` and
+confirmed with `sha256sum` — and it is one of the two DELIVERED records of this feature, so unlike L19 this
+entry may name it: `48ce4ae` is the head that carries this entry too, and it will only change if the head
+moves again, at which point the rule retires the record out loud instead of silently.
+2. THE LOCAL-ONLY RECORD, IN THE TWO-AGENT SHAPE. Backend: ONE tracked comment line appended to
+`packages/wiki/src/dimensions/index.ts` — dirty-by-tracked-edit (`M`, 1 insertion, `dirty=yes changed=1
+untracked=0`). Frontend: a NEW UNTRACKED `web/PROOF-UNTRACKED.md` — uncommitted-by-untracked-path
+(`?? web/PROOF-UNTRACKED.md`, `git diff --stat` EMPTY, so `dirty=no changed=0 untracked=1` with
+`diffHash` at the clean constant and `untrackedDigest sha256:4924351003cb59b9cb7c6030bb8ebce42dceae03259f1455837ef43374c56001`
+NON-clean). `./bin/testenv certify --feature two-agents --working-tree --replace` → **exit 0**, `mode
+working-tree (LOCAL-ONLY)`, `publishable: false`, record
+`sha256:4d8219a632c0bcc8cf4d79fb6b117fa34a559ee92be1a1010c62994e66518486` (printed and confirmed), scenario
+3/3, artifact `artifacts/20261214T214044Z/scenario-all-junit.xml`
+(`sha256:31d1129b681d3dbaf89bdd8ff5013ca07c0a13dd58f9c3ca4a2b83a62fe9d9f7`). The pair block carries `head`
+beside `headInformational` plus `headTreeHash sha256:204bd952…` and
+`comparedFields: ["headTreeHash","diffHash","untracked","untrackedDigest"]`.
+3. THE RECORDS ARE CITABLE WHERE THEY STAND. `citation` on the publishable record, NO flag → **exit 0**,
+`citation: CITABLE`, with `PASS 4. the record's tool.commit 48ce4aeeaaef0a9c84196304dba714f35b9fcdec IS
+this HEAD` — read out of the block, not assumed. `citation --local-only` on the LOCAL-ONLY record →
+**exit 0**, `citation: CITABLE`, `PASS 5` recording the claim as the human's and `PASS 6` matching all
+THREE identities (components by `head`/`diffHash`/`untracked`, the pair by `headTreeHash`/`diffHash`/
+`untracked`/`untrackedDigest`) while stating that the pair's head is printed and NEVER compared.
+THE DELIVERY IS LEFT IN THE STATE ITS OWN RECORD DESCRIBES, DELIBERATELY: the two deliberate edits are NOT
+reverted and the untracked file is NOT deleted, so the components stand exactly as the LOCAL-ONLY record
+describes them — backend ` M packages/wiki/src/dimensions/index.ts`, frontend
+`?? web/PROOF-UNTRACKED.md` — and both records stay citable in the delivered tree. A reader who cleans
+those two components makes the LOCAL-ONLY record uncitable on the spot, because the record's subject is
+those uncommitted bytes; that is the cost of describing uncommitted bytes, stated rather than hidden, and
+it is the same cost S5(d) prices on purpose. Both component HEADs are untouched (`d5173379…` detached,
+`eb5a430c…` on `main`) and no branch moved.
+4. THE SUITES, all green at this head, exit code 0 each: `node --test scripts/certify.test.mjs` → 37 tests,
+37 pass, 0 fail; `node --test scripts/citation.test.mjs` → 36 tests, 36 pass, 0 fail;
+`node --test scripts/surface-sentences.test.mjs` → 3 tests, 3 pass, 0 fail;
+`TESTENV_PACK=… node --test scenarios/lib/lane.population.test.mjs` → 6 tests, 6 pass, 0 fail (the sixth
+being the exit-2 refusal of an unknown case name in the PAIR).
+STATE: core `48ce4aeeaaef0a9c84196304dba714f35b9fcdec` on `feat/certify-working-tree`, NINE commits
+(`48ce4ae`, `ce8eb7d`, `1b79338`, `5fc3075`, `f7ee772`, `24dc490`, `c2a96a6`, `b5bc442`, `243e3bb`),
+`git status --short` showing only this entry; pair `aca520b6c33c8ec6d7f307b19105dbeaaea3b03e` with
+`?? evidence/` as the whole of its status; main checkout `9109ad3` on `initial` CLEAN; `evidence/` holding
+exactly two feature directories, each `certificate.json` (5394 / 5381 bytes) + `certificate.txt`
+(4644 / 4651 bytes), BOTH schema `testenv/certificate/v3` and BOTH `tool.commit 48ce4ae…`:
+`two-agents` → `4d8219a6…8486`, `two-agents-clean` → `edb28ba7…a941`.
+WHAT THIS RUN DID NOT EXERCISE, named rather than implied: S2's stamp-MISMATCH refusal (unreachable through
+`./bin/testenv`, since `up --build` re-stamps before `stamps` reads); S14's byte-identical no-op branch;
+the v2→v3 schema refusal (the two v2 records had already been displaced in L19); and the check-4 machinery
+refusal, which needs a commit this unit may not make. The two re-observed imperfections stand unchanged and
+are NOT hidden here: both records' `images[]` list `testenv/llmwiki:local` twice (`llmwiki` and
+`migrate-llmwiki` render one tag), and the running `server`/`web` containers were not recreated by
+`docker compose up -d --build` (it printed "Running"), so those two containers predate the images the
+records name — the frontend bytes are identical and the untracked proof file never entered an image, so no
+measured fact is false, but `certify` reads image LABELS and never the running container's image id.
+COMMANDS WITH EXIT CODES, in order (all `./bin/testenv` calls with `TESTENV_PACK` exported): state reads on
+the four repositories + record schema/`tool.commit` read (0) · `./bin/testenv certify --feature
+two-agents-clean --replace` (**0**) · `cat` both record files (0) · `sha256sum` the clean record (0) ·
+`./bin/testenv citation` no flag (**0**) · backend one-line append (0) · `git status --short` +
+`git diff --stat` (0) · frontend file creation (0) · status + diff --stat (0) · `./bin/testenv certify
+--feature two-agents --working-tree --replace` (**0**) · `cat` both record files (0) · `sha256sum` the
+LOCAL-ONLY record (0) · `./bin/testenv citation --local-only` (**0**) · both products' status + HEADs +
+reflog tops (0) · `ls -la` evidence + both feature dirs (0) · `sha256sum` both records (0) · schema +
+`tool.commit` read (0) · core/pair/main state reads (0) · `node --test scripts/certify.test.mjs` (**0**,
+37/37) · `node --test scripts/citation.test.mjs` (**0**, 36/36) · `node --test
+scripts/surface-sentences.test.mjs` (**0**, 3/3) · `node --test scenarios/lib/lane.population.test.mjs`
+with the selector (**0**, 6/6). Scratch logs live in `/tmp/t4-proof5/` (`clean.log`, `wt.log`), outside
+every repository.
