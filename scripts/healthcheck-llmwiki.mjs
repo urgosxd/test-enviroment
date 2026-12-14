@@ -45,7 +45,7 @@ function candidateHosts() {
   const preferred = all.filter((entry) => entry.name.startsWith("eth"));
   const ordered = [...preferred, ...all.filter((entry) => !entry.name.startsWith("eth"))];
   // Loopback LAST, not first: it only answers if the process was deliberately bound
-  // to it, which is the `make up-closed` / pinned-LLMWIKI_HOST shape.
+  // to it, which is the pinned-LLMWIKI_HOST shape.
   return [...ordered.map((entry) => entry.address), "127.0.0.1"];
 }
 

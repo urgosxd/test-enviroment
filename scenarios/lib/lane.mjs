@@ -5,8 +5,7 @@
  *
  * ## What this file is, and what it deliberately is NOT
  *
- * The cases in `scenarios/` are REAL `node:test` files, run by node's own runner — the same shape
- * `playwright/` uses for the browser flow and `scripts/*.test.mjs` uses for this repository's rules.
+ * The cases in `scenarios/` are REAL `node:test` files, run by node's own runner.
  * There is no scenario DSL and no second runner here: a case is a test file, `test()` is a case, and
  * `node --test` decides.
  *
@@ -45,9 +44,9 @@
  * other script in this repository keeps (`scripts/run-profile.mjs`, `scripts/repositories.mjs`).
  *
  * THE ONE SHARP EDGE, and it is measured rather than guessed: the backend validates the incoming
- * `Host` against the address it BOUND (`scripts/hop-probe.mjs`), so a request that arrives on the
+ * `Host` against the address it BOUND, so a request that arrives on the
  * published loopback port carrying `Host: 127.0.0.1:<port>` is answered 403. The MCP route is reached
- * on the loopback port exactly as `scripts/mcp-tools.mjs` reaches it (the invocation this repository
+ * on the loopback port exactly as the MCP route reaches it (the invocation this repository
  * already runs against a live backend); every other backend HTTP call presents the Host the origin
  * policy accepts — the run's static address and the container port — while still connecting to the
  * published loopback port.
@@ -182,7 +181,7 @@ export function endpoints(env = process.env) {
       // The published loopback ports: they are the run's own (`RUN_BACKEND_PORT`), derived from RUN_ID.
       httpUrl: `http://127.0.0.1:${values.RUN_BACKEND_PORT}`,
       mcpUrl: `http://127.0.0.1:${values.RUN_BACKEND_PORT}/mcp`,
-      // MEASURED (`scripts/hop-probe.mjs`): a foreign Host is 403, the BOUND address is accepted.
+      // MEASURED: a foreign Host is 403, the BOUND address is accepted.
       // The MCP route keeps the natural Host — that is the invocation already run against a live
       // backend — so only the non-MCP surface presents this one.
       host: `${values.RUN_BACKEND_ADDRESS}:${BACKEND_CONTAINER_PORT}`,
@@ -233,7 +232,7 @@ function roleOf(map, role) {
 /**
  * One HTTP request, with exactly the headers the caller names.
  *
- * `node:http` rather than `fetch` for the same reason `scripts/hop-probe.mjs` uses it: the `Host`
+ * `node:http` rather than `fetch`: the `Host`
  * header has to be the value the origin policy accepts, and `fetch` derives (and may refuse to
  * override) it.
  */
@@ -385,7 +384,7 @@ export async function mcp(tool, args = {}, options = {}) {
   if (endpoint === undefined || endpoint.trim() === "") {
     throw new LaneRefusal("role \"backend\" has no MCP endpoint in this run's derivation. Nothing was started");
   }
-  // The MCP route keeps the NATURAL Host: that is the invocation `scripts/mcp-tools.mjs` already runs
+  // The MCP route keeps the NATURAL Host: that is the invocation an MCP client already runs
   // against a live backend, and the only one this environment has measured.
   const host = null;
 
@@ -959,7 +958,7 @@ export function reporterSupport() {
  * `NODE_TEST_CONTEXT` believes it IS a test child and SKIPS every file it was given — printing
  * "skipping running files" and exiting 0. A launcher that propagated it would report GREEN about zero
  * cases, which is the worst failure this repository knows how to have. So one variable is removed
- * here, and the proof of it lives in `scripts/scenario.test.mjs` (which spawns the runner from INSIDE
+ * here, and the proof of it is a `node --test` child that spawned the runner from INSIDE
  * a test run, exactly the situation that exposed it).
  *
  * @param {NodeJS.ProcessEnv} [env]

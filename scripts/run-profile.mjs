@@ -45,8 +45,8 @@
  * The DATABASE token is the sanitized, lowercased id (`R1` and `r1` both yield `r1`) while the
  * index hashes the VERBATIM id, so those two ids are distinct runs with distinct projects,
  * subnets and ports that nevertheless derive the SAME database names. That is deliberate: it is
- * the collision `scripts/preflight.sh` must catch with a readable message, and it is how the
- * cross-run isolation assertion is proven to fail loudly (S24).
+ * the collision `scripts/run-profile.mjs verify` must catch with a readable message when it compares
+ * the rendered model against this derivation.
  *
  * ## The artifact directory: composed ONCE, and read from the world
  *
@@ -247,8 +247,9 @@ export function profile(runId = undefined, pair = undefined, options = {}) {
     // the run's own project network.
     RUN_PUBLIC_BASE_URL: `http://${frontend.service}:8080`,
     RUN_E2E_BASE_URL: `http://${frontend.webService}:${WEB_CONTAINER_PORT}`,
-    // Docker prefixes a project's volumes with the project name; named here so the preflight,
-    // the disjointness assertion and the teardown proof can all talk about the real objects.
+    // Docker prefixes a project's volumes with the project name; named here so the run's shell can
+    // export them for `scripts/compose.sh` (`scripts/run-profile.sh`) and so the `down` recipe can
+    // name the two volumes it keeps.
     ...volumes,
     // Host-side derived state: the corpus/workspace mount, the provider-mode file, the miss
     // diagnostics and the artifact directory. Two runs must not share a corpus.
@@ -287,8 +288,8 @@ function dbOf(dsn) {
  *
  * Every check is one derived value, so a failure names the field that did not go through the
  * derivation. Absent lane services are a FAILURE (the model must contain the stack); absent
- * TIER services are skipped, because the lane render does not carry the `tiers` profile and the
- * tier render is verified by `scripts/tier-run.sh` with that profile active.
+ * TIER services are skipped, because the lane render does not carry the `tiers` profile, so a
+ * lane render has none of them to compare.
  *
  * @param {object} model - `docker compose ... config --format json` output.
  * @param {Record<string, string|number>} p - the profile to compare against.

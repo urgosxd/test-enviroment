@@ -58,8 +58,9 @@ import { loadManifest, pairView } from "./pair.mjs";
 import { profile } from "./run-profile.mjs";
 
 // The manifest READER moved to `scripts/pair.mjs` when the manifest gained the pair's vocabulary:
-// one module owns the declaration, and this one keeps exporting those two names because `certify`
-// and its tests read a manifest through here.
+// one module owns the declaration. This one still re-exports the two names, and nothing in this
+// repository reads them from here — every reader imports `scripts/pair.mjs` directly — so the
+// re-export is a leftover shape, not a dependency.
 export { loadManifest, parseManifest } from "./pair.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -89,14 +90,15 @@ function recordedModeFile(run) {
 /**
  * `REPO_MODE`, or the mode the run itself recorded.
  *
- * The mode is an INPUT *and* a property of the run: `make up` in clone mode records it beside the
- * clones, so `RUN_ID=c1 make test` tests the same code the stack was built from instead of
- * silently switching the suite back to the working tree. Three rules keep that honest:
+ * The mode is an INPUT *and* a property of the run: `up` in clone mode records it beside the
+ * clones, so a later reader of the same run sees the code the stack was built from instead of
+ * silently falling back to the working tree. Three rules keep that honest:
  *
  *   * an explicit `REPO_MODE` always wins (it is how you change your mind);
  *   * the DEFAULT lane never reads a recorded mode, so nothing a clone-mode experiment did can
  *     change the documented single-run lane;
- *   * `make clean` removes the record together with the clones, so a cleaned run forgets it.
+ *   * removing the run's clones (`runs/<token>`) removes the record with them, so a cleaned run
+ *     forgets it.
  *
  * Unset with no record is `working-tree`. An unknown value is refused BY NAME — never mapped onto
  * a safe default.
@@ -203,8 +205,7 @@ function gitStatus(dir) {
 /**
  * The diff hash of a CLEAN tree: the sha256 of an EMPTY diff, truncated exactly the way
  * `trackedDiffHash` truncates. Every clean tree shares this value, which is the point — it is what
- * a caller compares against when "the tree is clean" has to be a fact rather than a claim
- * (`testenv certify` refuses a clone whose diff hash is not this one).
+ * a caller compares against when "the tree is clean" has to be a fact rather than a claim.
  */
 export const CLEAN_DIFF_HASH = `sha256:${createHash("sha256").update(Buffer.alloc(0)).digest("hex").slice(0, 16)}`;
 
@@ -406,8 +407,8 @@ function isGitCheckout(dir) {
 export function materialize(resolved, log = (line) => console.log(line)) {
   if (resolved.mode !== "clone") return [];
   const made = [];
-  // Recorded BESIDE the clones, so `RUN_ID=c1 make test` tests the code the stack was built from
-  // without re-typing `REPO_MODE=clone`, and `make clean` removes the record with the clones.
+  // Recorded BESIDE the clones, so a later reader of this run sees the code the stack was built
+  // from without re-typing `REPO_MODE=clone`; removing the run's clones removes it with them.
   mkdirSync(resolved.runRoot, { recursive: true });
   writeFileSync(path.join(resolved.runRoot, "repo-mode"), "clone\n");
   for (const [name, component] of Object.entries(resolved.manifest.components)) {
@@ -423,7 +424,7 @@ export function materialize(resolved, log = (line) => console.log(line)) {
         continue;
       }
       throw new Error(
-        `repos: ${dest} exists and is at ${head.slice(0, 12)}, not the declared ref '${declared}'. Remove this run's clones first (RUN_ID=${resolved.runId} make clean removes ${relative(resolved.runRoot)}), then clone again.`,
+        `repos: ${dest} exists and is at ${head.slice(0, 12)}, not the declared ref '${declared}'. Remove this run's clones first (RUN_ID=${resolved.runId} — the directory to delete is ${relative(resolved.runRoot)}), then clone again.`,
       );
     }
     if (existsSync(dest)) {

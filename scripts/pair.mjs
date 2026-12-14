@@ -7,10 +7,10 @@
  *
  * `repositories/manifest.yaml` has always declared WHICH code this environment tests (`path`, `ref`,
  * `require_clean`, `packages`). It did not declare what the code is CALLED, so the CORE — the
- * derivation, the compose entry point, the doctor, the isolation assertions, the collector — wrote
+ * derivation, the compose entry point, the collector — wrote
  * the products' own names into itself: a database token, a volume suffix, a host-port variable, a
- * service key, a DSN environment variable. Those literals are the leak
- * `scripts/agnosticism.mjs` measures, and the honest fix is not to rename them (the emitted values
+ * service key, a DSN environment variable. Those literals are the leak a name written into the
+ * machinery creates, and the honest fix is not to rename them (the emitted values
  * must not move: a database or volume name that changes under a running environment is a silent
  * break) but to DECLARE them, once, where the pair is already declared, and READ them.
  *
@@ -51,7 +51,7 @@
  *
  * `--shell` deliberately does not `export`: these are values a script uses to NAME something it
  * passes on, not variables it hands to a container, so they do not belong in a command's
- * environment contract (`config/env-allowlist.yaml`).
+ * environment contract.
  *
  * Exit: 0 the declaration was read; 1 it could not be read or is incomplete; 2 usage.
  */
@@ -94,8 +94,8 @@ export function defaultManifest({ root = ROOT, paths } = {}) {
  *
  * AN IMPORT-TIME SNAPSHOT, and never the decision. `loadManifest()` asks the descriptor on EVERY
  * call (`file` → `REPO_MANIFEST` → {@link defaultManifest}) and never reads this constant, which is
- * what makes a MOVED pair answer its moved path; the snapshot exists for the importers that want the
- * path itself (`scripts/scenario.test.mjs` hands it straight back to `loadManifest`).
+ * what makes a MOVED pair answer its moved path; the snapshot exists for an importer that wants the
+ * path itself, and nothing in this repository imports it — the descriptor still has the answer.
  *
  * RESOLVED INSIDE {@link importSnapshot}, ON PURPOSE. The REFUSAL belongs to the CALL: `main()`
  * turns a thrown Error into one `pair: <sentence>` line, and a throw HERE would escape at MODULE TOP
@@ -327,7 +327,7 @@ export function parseManifest(text, source = "<manifest>") {
  * THREE answers, in this order, and the order is the contract:
  *
  *   1. the `file` the caller named;
- *   2. `REPO_MANIFEST` — the seam `scripts/certify.mjs` hands its children, so a resolution that
+ *   2. `REPO_MANIFEST` — the seam a child process is handed, so a resolution that
  *      pre-empted it would be a regression;
  *   3. {@link defaultManifest} — the path `pack.yaml` declares for the `manifest` role, resolved
  *      NOW against `options`' tree.
@@ -385,8 +385,8 @@ export function pairView(manifest = loadManifest()) {
   const ports = components.filter((entry) => entry.portEnv !== undefined).map((entry) => ({ name: entry.portEnv, from: entry.portFrom }));
 
   // `parseManifest` always produces both lists; a hand-built probe may omit them, and an omitted
-  // list is an EMPTY list here. The consumer decides whether an empty lane is acceptable, and the
-  // doctor refuses it rather than reporting a lane of zero services as green.
+  // list is an EMPTY list here. The consumer decides whether an empty lane is acceptable, and
+  // a consumer refuses it rather than reporting a lane of zero services as green.
   return {
     lane: Array.isArray(manifest.lane) ? [...manifest.lane] : [],
     collector: Array.isArray(manifest.collector) ? [...manifest.collector] : [],

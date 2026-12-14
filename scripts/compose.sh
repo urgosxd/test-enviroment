@@ -24,9 +24,8 @@
 # ## What it does not do
 #
 # No `--env-file` (S9: a CLI env file feeds interpolation for every included file), no second
-# `-f` (S2), and no `-v`: destroying a volume is never a compose operation here. `make clean` goes
-# `down` WITHOUT `-v` and then removes volumes ONE NAME AT A TIME through `scripts/reap-volumes.mjs`,
-# which refuses any name that does not carry the derived project's exact prefix. It also creates the
+# `-f` (S2), and no `-v`: destroying a volume is never a compose operation here, so `down` removes
+# the containers and the project network and the volumes are kept. It also creates the
 # run's host work directory, because Docker would otherwise create the bind-mount target as root.
 
 set -uo pipefail

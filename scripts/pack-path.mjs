@@ -5,15 +5,16 @@
  *
  * ## Why a separate script, and not a flag on `scripts/pack.mjs`
  *
- * `scripts/pack.mjs` is the REPORT, and its printed contract says in two places that it takes NO
- * input: its own usage page, and its page in `scripts/cli.mjs` (`flags: []`). A `--shell` flag there
- * would make a page in a file this phase may not touch false, and a false page is the defect this
+ * `scripts/pack.mjs` is the REPORT, and its printed contract says in ONE place that it takes NO
+ * input: its own usage page. A `--shell` flag there would make that page false, and a false page is
+ * the defect this
  * repository treats as worse than a red gate. So the shell door is its OWN script with its OWN
- * contract, exactly as the F1 precedent (`scripts/seed-stack.mjs`, `scripts/vendors.mjs`) does it.
+ * contract: no input of its own, one printed block, and one exit-code table that says what a
+ * refusal means.
  *
  * ## What it prints
  *
- * One assignment per role, for EVERY one of the eighteen, preceded by the pair root the run selected:
+ * One assignment per role, for EVERY one of the seven, preceded by the pair root the run selected:
  *
  *   PAIR_ROOT='.'
  *   PAIR_PATH_COMPOSE_DIR='compose/'
@@ -34,11 +35,10 @@
  * and nothing in a value can end the quoting early.
  *
  *   eval "$(node scripts/pack-path.mjs --shell)"
- *   node scripts/some-consumer.mjs "${PAIR_ROOT}/${PAIR_PATH_EXPECTED_FAILURES}"
+ *   node scripts/some-consumer.mjs "${PAIR_ROOT}/${PAIR_PATH_STACK_API}"
  *
  * It deliberately does not `export`: these are values a script uses to NAME something it reads, not
- * variables handed to a container, so they are not part of any command's environment contract
- * (`config/env-allowlist.yaml`).
+ * variables handed to a container, so they are not part of any command's environment contract.
  *
  * ## Exit codes, and why a refusal is 2 here
  *
@@ -46,12 +46,12 @@
  *   2   MISUSE, an undecidable pair selection, or a descriptor this door CANNOT USE — nothing was
  *       resolved and stdout is EMPTY
  *
- * 2 for the refusal is the F1 precedent (`scripts/seed-stack.mjs` and `scripts/vendors.mjs`): an
- * unusable declaration is exit 2 with nothing started, stated here in the file that takes it. The
+ * 2 for the refusal is stated HERE, in the file that takes it: an
+ * unusable declaration is exit 2 with nothing started. The
  * reason it matters is the stream: a HALF-resolved block is worse than no block, because the shell
- * would `eval` seventeen assignments and leave the eighteenth for a consumer to spell by hand — which is
+ * would `eval` most of the block and leave the missing role for a consumer to spell by hand — which is
  * precisely the literal this door exists to remove. So the block is built in memory and printed only
- * when all eighteen answered.
+ * when every role answered.
  *
  * ## Which tree it measures
  *
@@ -85,7 +85,7 @@ const ROOT_FROM_ENV = "PACK_ROOT";
 /** The assignment naming the SELECTED pair directory, printed before the roles it scopes. */
 const ROOT_VARIABLE = "PAIR_ROOT";
 
-/** `env-allowlist` → `PAIR_PATH_ENV_ALLOWLIST`: one shape, so a consumer can spell the variable. */
+/** `env-backend` → `PAIR_PATH_ENV_BACKEND`: one shape, so a consumer can spell the variable. */
 function variableName(role) {
   return `PAIR_PATH_${role.replace(/-/g, "_").toUpperCase()}`;
 }

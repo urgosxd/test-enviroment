@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 /**
  * @file scripts/yaml-lite.mjs
- * @description The YAML SUBSET the two committed manifests use, and nothing else.
+ * @description The YAML SUBSET the pair's descriptor uses, and nothing else.
  *
- * `suites/expected-failures.yaml` and `suites/env-divergences.yaml` are records a reviewer
- * reads and a checker parses, so the parser has to be as narrow as the documents are:
+ * `pack.yaml` is a record a reviewer reads and `scripts/pack.mjs` parses, so the parser has to
+ * be as narrow as the document is:
  *
  *   * comments (`#` at line start, or after whitespace, outside quotes);
  *   * `key: value` at the top level, where the value is a scalar (`1`, `no`, `"a > b"`);
@@ -16,14 +16,14 @@
  * manifest is a record of facts; a parser that silently reinterprets a construct is how a
  * record starts saying something nobody wrote.
  *
- * ## Why a second reader next to `scripts/repositories.mjs`
+ * ## Why a second reader next to `scripts/pair.mjs`
  *
- * `repositories.mjs` parses its own manifest with a hand-rolled reader shaped around
- * `components:` (its scalar rules, its key whitelist, its refusal messages). Reusing that
- * reader here would mean either widening it — touching a file whose rule is protected by
- * `make test-repositories` — or bending these documents into its shape. Neither is worth it:
- * this file is 100 lines of syntax, `repositories.mjs` is a semantic validator, and the two
- * new manifests share THIS one reader, so there is exactly one reader for them.
+ * `scripts/pair.mjs` reads the pair's OTHER document, `repositories/manifest.yaml`, with a
+ * hand-rolled reader shaped around `components:` (its scalar rules, its key whitelist, its
+ * refusal messages). Reusing that reader here would mean either widening a semantic validator
+ * into a syntax reader or bending `pack.yaml` into its shape. Neither is worth it: this file is
+ * 100 lines of syntax, `pair.mjs` is a semantic validator, and each document keeps its own
+ * reader.
  */
 
 /**

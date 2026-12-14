@@ -69,10 +69,9 @@
  *     role, the class that declares it and the declaration;
  *   * {@link resolvePairPath} — a role in, the ANCHORED repository-root-relative path out: the
  *     declaration resolved against the anchor its own `base:` names (see below). It is a SEPARATE door and not a change
- *     to {@link resolvePath}, because four call sites (`scripts/pair.mjs`,
- *     `scripts/expected-failures.mjs`, `scripts/env-provenance.mjs`, `scripts/vendors.mjs`) already
- *     do `path.resolve(root, resolvePath(...))` against their OWN root, and handing them a joined
- *     value would move every one of those paths twice;
+ *     to {@link resolvePath}, because a call site (`scripts/pair.mjs`) already does
+ *     `path.resolve(root, resolvePath(...))` against its OWN root, and handing it a joined
+ *     value would move that path twice;
  *   * {@link resolveClass} — a class id in, `{id, declared, roles, joined}` out: the declarations AND
  *     the joined paths they answer, or a thrown Error naming the class the descriptor does not
  *     declare;
@@ -126,20 +125,16 @@
  * AMBIENT directory beside it, and an in-repo declaration beats an ambient one. So the core's own
  * `pairs/` holding ONE candidate answers FIRST even when a sibling beside it also holds one, and the
  * current tree keeps its answer byte for byte. Refusing there instead would break every in-repo pair on
- * the day a sibling appeared beside it; letting the sibling win would move `doctor-pack` off the pair
- * the repository itself declares. Both locations are NAMED in the refusal whenever nothing can be
+ * the day a sibling appeared beside it; letting the sibling win would move the descriptor a run reads
+ * off the pair the repository itself declares. Both locations are NAMED in the refusal whenever nothing can be
  * chosen, so the precedence is read in the output instead of inferred.
  *
  * THE TWO `pairs/` LOCATIONS ARE EXPORTED ONCE, and the selector reads them THROUGH that export:
  * {@link pairsLocations} answers the directories rules 2 and 3 read, in that order, each with the
- * candidates it holds and whether it exists at all. It exists because a SECOND reader needed the same
- * knowledge and had grown a third copy of it: the evidence register's filename probe (`descriptorsIn`
- * in `scripts/certify.mjs`) decides which of its three branches applies by asking which descriptors a
- * tree CARRIES, and it knew only the IN-REPO locations — so on the tree the flip produces (the core
- * with `pairs/_template` alone, beside a sibling pair) a descriptor that existed and could not be read
- * was invisible to it, the register answered the DECLARED DEFAULT, and the guard counted ZERO
- * certificates over a record that sat beside it. A layout spelled in two places is a layout that
- * disagrees with itself: there is ONE definition, and the selection below is a reading of it.
+ * candidates it holds and whether it exists at all. It exists because the layout has to be spelled
+ * ONCE: a reader that knew only the IN-REPO locations missed a descriptor the SIBLING pair carried,
+ * and a layout spelled in two places is a layout that disagrees with itself. There is ONE definition,
+ * and the selection below is a reading of it.
  *
  * EVERY one of those answers can FAIL, and each failure is a refusal (a thrown Error, exit 2 at a
  * door) that names what it read and the `TESTENV_PACK` remedy: an explicit selector that names no
@@ -165,11 +160,10 @@
  *
  * ## TWO ANCHORS, DECLARED PER PATH: `base: pair` (the default) and `base: repository`
  *
- * `root:` is ONE base, and one base is not enough the day a pair moves under `pairs/<name>/`: the
- * classes still declare paths that are CORE and DO NOT travel with the pair — `config/agnosticism.yaml`,
- * `config/single-writer.yaml`, `scripts/contracts.mjs` — and joining those onto the pair root would
- * look for them INSIDE the pair, where they are not, so `doctor-pack` would answer INCONSISTENT about
- * a tree that is correct. So a `- path:` item may carry an optional `base:`:
+ * `root:` is ONE base, and one base is not enough the day a pair moves under `pairs/<name>/`: a class
+ * can still declare a path that is CORE and does NOT travel with the pair, and joining it onto the
+ * pair root would look for it INSIDE the pair, where it is not, so `load()` would report a declaration
+ * as unresolved about a tree that is correct. So a `- path:` item may carry an optional `base:`:
  *
  *   * `pair` (the DEFAULT) — the declaration is joined onto `root:`, which is what every declared
  *     path did before this key existed, so an unchanged descriptor resolves exactly what it did;
@@ -184,22 +178,22 @@
  * leak into those consumers as a second convention.
  *
  * `load()`'s tracked verification checks a declaration at the path its own anchor corrects it to, and
- * a problem quotes THAT path — `config/agnosticism.yaml` for a repository-anchored declaration,
- * `pairs/<name>/suites/expected-failures.yaml` for a pair-anchored one — because the path a reader has
+ * a problem quotes THAT path — the declaration itself for a repository-anchored one, the selected
+ * pair directory joined with the declaration for a pair-anchored one — because the path a reader has
  * to go and look at is the anchored one, never the raw declaration.
  *
  * ## THE PAIR MAY BE ITS OWN REPOSITORY: two universes, read by ONE `load()`
  *
  * The pair's bytes can live in a repository of its own, cloned beside this one, and then ONE index is
  * not enough: verifying a `base: pair` declaration against THIS repository's index resolves all of them
- * to nothing the moment their bytes leave, and `doctor-pack` answers INCONSISTENT about a pair that is
+ * to nothing the moment their bytes leave, and the pair reads as unresolved about a pair that is
  * correct. So `load()` reads TWO universes and verifies each declaration against the one its own anchor
  * names:
  *
  *   * the CORE universe is `git ls-files -z` of this repository, exactly as before;
  *   * the PAIR universe is the PAIR repository's OWN index: `git -C <selected pair root> rev-parse
- *     --show-toplevel`, then the SAME tracked reader `scripts/agnosticism.mjs` exports
- *     (`readTrackedPaths`), with every entry made relative to the selected pair directory — for an
+ *     --show-toplevel`, then this file's own tracked reader (`readTrackedPaths`),
+ *     with every entry made relative to the selected pair directory — for an
  *     in-repo pair the top level is this repository and the `pairs/<name>/` prefix is stripped, for a
  *     pair that is its own repository nothing is stripped.
  *
@@ -265,10 +259,10 @@
  * that can fail loudly, and the core's index read has nothing to catch it. MEASURED: with
  * `GIT_DIR=<pair>/.git`, `git -C <core> ls-files` answers the pair's paths, exit 0, no complaint.
  *
- * The GUARD's own staged-surface read (`git diff --cached`, in `scripts/doctor.mjs`) is NOT sanitised and
- * must never be: it legitimately asks about the index of the commit being made, which IS the inherited
- * context. The distinction is the question, not the program: a read that names a directory is sanitised, a
- * read that names the current act is not.
+ * A staged-surface read (`git diff --cached`) is NOT sanitised and must never be: it legitimately asks
+ * about the index of the commit being made, which IS the inherited context. The distinction is the
+ * question, not the program: a read that names a directory is sanitised, a read that names the current
+ * act is not.
  *
  * TWO INJECTIONS keep that testable, and the whole existing case set green: `paths` injects the CORE's
  * list (unchanged meaning), and the NEW `pairPaths` injects the PAIR's. When `paths` is injected and
@@ -507,7 +501,7 @@ function normaliseDirectory(value) {
  * consumer joins a suffix onto a directory — while the separators are normalised: no `./` prefix, no
  * doubled separator, POSIX form. With `root: .` the join is the IDENTITY, byte for byte, on every
  * value a pair declares; that property is what makes the pair door a no-op for a pair declared at the
- * repository root, and it is pinned by its own case in `scripts/pack.test.mjs`.
+ * repository root.
  */
 function joinUnder(base, value) {
   const trailing = /\/$/.test(String(value).replace(/\\/g, "/"));
@@ -612,18 +606,17 @@ const INHERITED_GIT_CONTEXT = Object.freeze(["GIT_DIR", "GIT_WORK_TREE", "GIT_IN
  * THE QUESTION DECIDES THE SANITISATION, and it is stated once here so no call site has to re-derive it:
  * a git child that asks about a DIRECTORY ON DISK must answer from that directory alone, never from a
  * repository an environment variable points at (see this file's page for the measured certificate that
- * cost). A read that asks about the CURRENT ACT — the guard's `git diff --cached` — must keep the
- * inherited context, and is deliberately not routed through here.
+ * cost). A read that asks about the CURRENT ACT — `git diff --cached` — must keep the inherited
+ * context, and is deliberately not routed through here.
  *
  * IT IS EXPORTED, and the second caller is the reason: `scripts/image-freshness.mjs` asks a SUBTREE's own
  * repository for its top level, HEAD and diff hash, so it faces the SAME inherited context and must not
- * grow a fourth private copy of this mask (`scripts/agnosticism.mjs` and `scripts/doctor.mjs` already carry
- * one each). A caller imports the rule, never re-types the four variable names.
+ * grow a private copy of this mask. A caller imports the rule, never re-types the four variable names.
  *
- * WHY THE PROCESS ENVIRONMENT AND NOT A CHILD `env:`: the index read is the HOUSE reader,
- * `readTrackedPaths` from `scripts/agnosticism.mjs`, and it builds its own `spawnSync` — handing it a
- * different environment would mean a second reader inside this file, which is exactly the duplication that
- * file's header forbids ("one matcher, one answer, borrowed and never copied"). So the four names are
+ * WHY THE PROCESS ENVIRONMENT AND NOT A CHILD `env:`: the index read is this file's own
+ * `readTrackedPaths`, and it builds its own `spawnSync` — handing it a different environment would mean
+ * a second reader inside this file, which is exactly the duplication the header forbids ("one matcher,
+ * one answer, borrowed and never copied"). So the four names are
  * masked for the duration of the reads and restored in a `finally`, which is the same child
  * environment a caller would have built by hand.
  *
@@ -650,7 +643,7 @@ export function withoutInheritedGitContext(read) {
  *
  * Two commands, both named in the refusal because a refusal a reader cannot rerun is an assertion: the
  * top level comes from `git -C <selected pair root> rev-parse --show-toplevel` and the index from the
- * SAME reader `scripts/agnosticism.mjs` exports (`readTrackedPaths`) — this file does not grow a second
+ * SAME reader this file declares (`readTrackedPaths`) — the pair read does not grow a second
  * one. Every entry is then made relative to the selected pair directory, which is the frame the
  * anchored paths are compared in.
  *
@@ -790,12 +783,11 @@ function readPairsLocation(root, directory) {
 /**
  * THE `pairs/` DIRECTORIES THE SELECTOR READS, in the order it reads them, with each one's candidates.
  *
- * ONE definition of where a pair may live, EXPORTED because a second reader needs it: the evidence
- * register's filename probe (`descriptorsIn` in `scripts/certify.mjs`) has to see a descriptor the
- * SIBLING pair carries, and a copy of this layout inside that probe is how the two came to disagree —
- * the register answered the DECLARED DEFAULT about a tree whose pair descriptor was right there beside
- * it, and the guard permitted a machinery commit over a record it could not find. {@link selectPairRoot}
- * reads THIS call, so the selection and the probe cannot describe different layouts.
+ * ONE definition of where a pair may live, EXPORTED because more than one reader needs it: a caller
+ * that has to see a descriptor the SIBLING pair carries reads this call instead of keeping its own
+ * copy of the layout, because a layout spelled twice is how two readers come to disagree — one of
+ * them answering the DECLARED DEFAULT about a tree whose pair descriptor sat right beside it.
+ * {@link selectPairRoot} reads THIS call, so no two readers can describe different layouts.
  *
  * The order is the selector's precedence — this repository's OWN `pairs/` first, the SIBLING `pairs/`
  * BESIDE it second — and the candidates carry the ONE `_template` exclusion {@link readPairsLocation}
@@ -891,8 +883,8 @@ function selectPairRoot(root, { pair, env = process.env } = {}) {
     const value = relativeSelection(root, chosen);
     // A SELECTOR THAT IS ECHOED AND NEVER APPLIED IS A FALSE CLAIM OF MEASUREMENT. Until this check
     // existed, `TESTENV_PACK=pairs/ghost` answered `{value: "pairs/ghost"}` for a directory that does
-    // not exist, the join then used the descriptor's own `root:` (`.`), and `doctor-pack` printed
-    // `VERDICT: CONSISTENT` about the repository root with an EMPTY stderr — an exit 0 that measured a
+    // not exist, the join then used the descriptor's own `root:` (`.`), and the load answered
+    // CONSISTENT about the repository root with an EMPTY stderr — an exit 0 that measured a
     // tree the caller never asked for, where nothing about the answer looked wrong. So an explicit
     // selection is VALIDATED where it is read, and a value that names no directory is refused, naming
     // the value, the path it resolved to, and the remedy.
@@ -973,9 +965,9 @@ function selectPairRoot(root, { pair, env = process.env } = {}) {
  * @param {string} [root] the tree to measure: production always measures the repository this file
  *   lives in, and a test passes the scratch tree it built itself.
  * @param {{paths?: string[], pairPaths?: string[], pair?: string, env?: Record<string, string|undefined>}} [options] `paths`
- *   is the CORE's tracked list to resolve against, which exists for the same reason
- *   `scan({paths})` does in `scripts/agnosticism.mjs`: a test measures a descriptor against a list it
- *   already has, and production reads the index. `pairPaths` is the PAIR's own list, and it OVERRIDES
+ *   is the CORE's tracked list to resolve against, which exists so that a test measures a descriptor
+ *   against a list it already has, while production reads the index. `pairPaths` is the PAIR's own
+ *   list, and it OVERRIDES
  *   the projection of `paths` onto the selection — the projection being a test affordance, never a
  *   production reading. `pair` is the caller's pair selector, the same decision `TESTENV_PACK` makes,
  *   and `env` is the environment that decision is read from.

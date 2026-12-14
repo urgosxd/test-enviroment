@@ -415,12 +415,12 @@ export async function main(argv = [], io = DEFAULT_IO, options = {}) {
  *   `node --input-type=module < scripts/seed-stack.mjs`  the module arrives on STDIN and
  *                                                        `process.argv[1]` is UNDEFINED
  *
- * The SECOND is how every call site feeds this program to the `server` container
- * (`scripts/contracts.sh`, `scripts/e2e.sh`, `scripts/scenario-ui.sh`, `scripts/real-lane.sh` and the
- * Makefile). Node names an eval'd module `[eval1]`, which is the only marker it gives; without that
+ * The SECOND is how the one call site feeds this program to the `server` container: the
+ * `Makefile`'s `up` recipe. Node names an eval'd module `[eval1]`, which is the only marker it
+ * gives; without that
  * arm the container run would import this module, start nothing and exit 0 with an EMPTY stack id — a
- * silent no-op, worse than any refusal. Importing the module (the lane library, and
- * `scripts/scenario.test.mjs`) matches neither shape and therefore does nothing.
+ * silent no-op, worse than any refusal. Importing the module (the lane library) matches neither shape
+ * and therefore does nothing.
  */
 function invokedAsProgram() {
   const argv1 = process.argv[1];
