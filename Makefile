@@ -148,11 +148,21 @@ down:
 #
 # The boot order is NOT repeated here: `up` is the one owner of it, called through `$(MAKE)` so the
 # derived profile is the same one, and no sleep is added anywhere.
+#
+# THE RUN IDENTITY IS THREADED, NOT ASSUMED. `RUN_ID` is the derivation's only input: `plan`, `stamps`
+# and `record` derive the run's artifact directory from it (`scripts/certify.mjs`), and the scenario
+# writes its JUnit report INTO that same directory. So all of them have to be talking about ONE lane,
+# and the identity travels exactly the way the derivation reads it — the `RUN_ID` variable this file
+# derives and exports above, passed to the two `$(MAKE)` calls explicitly instead of left to an
+# environment that a caller may have stripped. The alternative is the failure this whole feature
+# exists to prevent in a different place: a scenario run on the single-run lane whose report is
+# certified under an isolated run's identity, or no report found at all. Nothing here defaults it,
+# and nothing here spells a second way to pass it.
 certify:
 	node scripts/certify.mjs plan
-	@$(MAKE) --no-print-directory up
+	@RUN_ID='$(RUN_ID)' $(MAKE) --no-print-directory up
 	node scripts/certify.mjs stamps
-	@status=0; $(MAKE) --no-print-directory scenario || status=$$?; node scripts/certify.mjs record --scenario-exit "$$status"
+	@status=0; RUN_ID='$(RUN_ID)' $(MAKE) --no-print-directory scenario || status=$$?; node scripts/certify.mjs record --scenario-exit "$$status"
 
 # CITATION: may that record be cited TODAY, and if not, why not.
 #

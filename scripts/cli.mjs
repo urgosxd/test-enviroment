@@ -128,6 +128,12 @@ export const COMMANDS = Object.freeze([
     name: "certify",
     target: "certify",
     flags: ["run-id", "feature", "working-tree", "replace"],
+    // A certificate IS its feature: `evidence/<feature>/` is where the record lands and what names it,
+    // so an invocation without one has no subject to certify. It is refused HERE, before a child
+    // process exists, exactly as `citation`'s `--certificate` is — which is also what
+    // `scripts/certify.mjs`'s own `checkFeature()` answers (exit 2), so the CLI and the phase it calls
+    // cannot disagree about whether anything was started.
+    required: ["feature"],
     // NO `refusalIsMisuse`. GNU make reports EVERY failed recipe as exit 2 and cannot tell a refusal
     // from a failure, so the CLI cannot honestly claim that a `certify` recipe which exited 2 was a
     // refusal: the invocation may have been perfectly well formed and the SUBJECT uncertifiable. A
@@ -135,6 +141,14 @@ export const COMMANDS = Object.freeze([
     // with the accurate sentence — the invocations that ARE misuse are refused by this file before a
     // child process exists (`--feature bad/name` and friends), and those are the exit 2s.
     summary: "Certify what the lane tested: both tree identities, the image stamps, and a record of the scenario's verdict",
+    // A certify that RAN and refused its subject is a VERDICT, not a failed recipe, so the page states
+    // its own codes: the generic "the recipe failed" sentence would describe a well-formed invocation
+    // whose SUBJECT could not be certified as if the human had typed something wrong.
+    exitCodes: [
+      "0  CERTIFIED — every image carries the stamp of the tree it was built from, and the scenario's own runner exited 0",
+      "1  NOT CERTIFIED, or a REFUSAL about the SUBJECT: a dirty tree without --working-tree, an image that cannot prove it came from these bytes, no scenario report this run, an existing record without --replace — the sentence names which, and the record is still written for a red scenario",
+      "2  misuse: --feature absent or unusable, an unknown flag, a bad value — nothing was built and nothing was started",
+    ],
     guarantees: [
       "the SUBJECT is a TREE, not a commit: each component is recorded as `head`, `branch` (or `detached`), `dirty`, `diffHash` and the untracked count, where `diffHash` is a stable 16-hex prefix of the sha256 of the tracked diff against HEAD, written `sha256:<16 hex>` — the same string the image carries as its `testenv.stamp.diff` label, so the record and the stamp say one thing and neither carries a full-length sha256 — and two components are two identities, so two DIFFERENT uncommitted states are distinguishable — which is the two-agent case",
       "the images this run built must carry the `(head, diffHash)` stamp of the tree each was built from, and `certify` READS those labels and REFUSES (exit 1, naming the component and both hashes) when one does not match: `cannot prove this image came from these bytes`",
@@ -222,8 +236,8 @@ function flagLabel(name) {
 
 /**
  * The usage line of one verb. A REQUIRED flag is written bare and the optional ones in brackets, so the
- * line says which of the three a human may omit — a bracket around a flag the command refuses to run
- * without would be the page contradicting `parse()`.
+ * line says which flags a human may omit — a bracket around a flag the command refuses to run without
+ * would be the page contradicting `parse()`.
  */
 function usageLine(command) {
   const required = command.required ?? [];
@@ -384,9 +398,13 @@ export function parse(argv, baseEnv = process.env) {
   // generated from one table instead of being hard-coded beside the flag definitions.
   const absent = (command.required ?? []).filter((name) => !provided.has(name));
   if (absent.length > 0) {
-    const why = absent.includes("certificate")
-      ? "a citation is about ONE record, and its path is how you name it"
-      : "without it the command has nothing to work on";
+    // One sentence per flag, from ONE table, because these are the two verbs whose subject a human
+    // names on the command line. A flag with no entry keeps the generic sentence rather than a lie.
+    const WHY = {
+      certificate: "a citation is about ONE record, and its path is how you name it",
+      feature: "a certificate is identified by the feature it certifies, and evidence/<feature>/ is where the pair keeps it",
+    };
+    const why = absent.map((name) => WHY[name]).filter((line) => line !== undefined).join("; ") || "without it the command has nothing to work on";
     throw new UsageError(`testenv: ${command.name} needs ${absent.map((name) => flagLabel(name)).join(" and ")} — ${why}\n  nothing was started`);
   }
 

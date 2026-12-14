@@ -568,6 +568,32 @@ test("S3(c)/S7: via the CLI, --feature bad/name is misuse (2) and NO child proce
   assert.match(err.join(""), /nothing was started/);
 });
 
+test("S3(c)/S7: via the CLI, certify WITHOUT --feature is misuse (2) and NO child process is started", async () => {
+  // A certificate IS its feature: `evidence/<feature>/` is what names the record. The phase refuses
+  // that as misuse with its own exit 2 (`checkFeature()`), so the CLI must answer the same thing —
+  // and it must answer it BEFORE make exists, because a failed recipe comes back as exit 2 and would
+  // otherwise be reported as the verdict exit 1 with the sentence "your input was valid".
+  const calls = [];
+  const out = [];
+  const err = [];
+  const code = await cliMain(["certify", "--working-tree"], {
+    out: { write: (chunk) => out.push(chunk) },
+    err: { write: (chunk) => err.push(chunk) },
+    env: {},
+    run: (call) => {
+      calls.push(call);
+      return { status: 0 };
+    },
+  });
+  assert.equal(code, 2, err.join(""));
+  assert.equal(calls.length, 0, "nothing may be started without a subject to certify");
+  assert.equal(out.join(""), "");
+  assert.match(err.join(""), /certify needs --feature <name>/);
+  assert.match(err.join(""), /evidence\/<feature>\//);
+  assert.match(err.join(""), /nothing was started/);
+  assert.doesNotMatch(err.join(""), /your input was valid and the recipe ran/);
+});
+
 test("S3(c)/S7: a certify that RAN and refused is reported by the CLI as exit 1, never as REFUSED/misuse", async () => {
   // The recipe reports any failed step as exit 2, which is GNU make's habit and not a fact about the
   // invocation. The verb must not claim it can tell them apart: a clean invocation whose subject is

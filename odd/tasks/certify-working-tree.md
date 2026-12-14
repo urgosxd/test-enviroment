@@ -719,3 +719,99 @@ verb built for exactly that state (S3b, S11) and is unaffected — it never rout
 so the two answers disagree about design on purpose; a reader of `provenance` alone would think the
 two-agent case is forbidden. Proposed, not done: say so in `provenance`'s own output, or have the
 manifest declare `require_clean: false` for the frontend the way the backend already does.
+
+L13 — THE REBASE ONTO THE MOVED `initial`, and the integration it forced. This is not a feature unit:
+no Spec was added, no verb changed hands, and the two sides of the merge had to BOTH survive. Branch
+head after the replay: `24dc490`, `git log --oneline initial..HEAD` printing exactly four commits
+(`243e3bb`, `b5bc442`, `c2a96a6`, `24dc490`).
+WHAT MOVED UNDER US: `initial` went `110d110` → `9109ad3` while this branch was being built. That
+commit moved the case INTO the pair (the core's `scenarios/frontend-ingest-agrees-with-backend.test.mjs`
+is DELETED there and lives in `/home/urgosxd/Desktop/ofk/pairs/llmwiki-agentdoc/scenarios/`), handed
+the lane to a case through `TESTENV_LANE` (an absolute path, not a relative import), made an
+UNLISTABLE, an ABSENT and an EMPTY-holding pair three DIFFERENT exit-2 refusals, and rewrote
+`AGENTS.md`/`README.md`/`scenarios/README.md` around "the CORE is frozen for authoring".
+THE PROBE COMMIT IS GONE: `3124a37` (the empty `--allow-empty` commit 13a measured) was dropped with
+`git reset --mixed 9100002` and the doc-only change it left behind was committed as `docs(odd): record
+the live proof run as the pre-rebase smoke` (the L12 rewrite above), so the replay started from a
+clean tree. L12's body was NOT rewritten: it is honest evidence of what was measured then.
+THE TWO CONFLICTS, and what the merged program says:
+  * `scripts/cli.mjs`, in the replayed `certify` commit `5a5de12` → `243e3bb`. The conflict was the
+    `FLAGS` table: this branch had added `kind` to every entry and four certify flags; `initial` had
+    added `kind` too and rewrote the `scenario` summary to "every case the PAIR's `scenarios/` holds".
+    Resolution: this branch's `kind`-annotated table and its four new entries, with `initial`'s
+    `scenario` sentence kept VERBATIM. Nothing was dropped from either side, and the branch's
+    `certify` page rode in unconflicted. Everything else in that commit auto-merged.
+  * `AGENTS.md`, in the replayed surface commit `9100002` → `c2a96a6`. `initial` added a "Authoring
+    happens in the PAIR, never here" hard rule; this branch rewrote the "Three verbs, and only three"
+    rule as "Five verbs, and only five". The `initial` bullet is the one the doc now needs most,
+    the branch's bullet is the one the program now needs, and they answer different questions, so
+    BOTH were kept, in `initial`'s order. The five-verb bullet gained one clause — `scenario` is
+    described as "do the two products agree on the one flow — the cases live in the PAIR and are
+    discovered there" — because that is the fact the merged `scenario` recipe now states. The
+    "Three verbs" sentence is gone, not qualified: one of the two versions had to win, and the
+    program has five.
+  * `Makefile` and `README.md` auto-merged with no conflict: each side had touched a different region,
+    and both regions survive (`initial`'s pair-side scenario recipe and pair topology beside this
+    branch's `certify` recipe, record section and five-verb sentences).
+THE INTEGRATION, and one finding that corrects the assignment: `--run-id` is NOT mandatory on
+`scenario` at `9109ad3`, and the scenario recipe there is still `@node scenarios/lib/lane.mjs run
+$(SCENARIO)` — the run identity reaches the lane as the `RUN_ID` ENVIRONMENT variable, which is the
+only input `scripts/run-profile.mjs` takes. Measured, not assumed: `git show initial:Makefile` and a
+`grep -n 'mandator'` over `initial` both come back empty, and `scenarios/lib/lane.mjs run` REFUSES any
+argument beyond one case name. So there is no flag to thread and none was invented: the `certify`
+recipe now passes `RUN_ID='$(RUN_ID)'` to both of its `$(MAKE)` calls (`up` and `scenario`), which is
+the SAME variable the recipes already derive and read, made explicit so a stripped environment cannot
+send the scenario to the single-run lane while `plan`/`record` name an isolated one. The recipe carries
+the paragraph that says why the id is THREADED rather than assumed: `plan` and `record` derive the
+artifact directory from `RUN_ID`, the scenario writes its report into that same directory, and a
+certificate that names another lane's evidence is the same defect this feature exists to prevent,
+one layer down. Proven the two derivations agree for the same id, through the two modules themselves
+(no `make` was typed, per S9): `RUN_ID` unset → `record=artifacts` and the lane's `artifacts`
+resolving to the same absolute directory; `RUN_ID=r9` → both `artifacts/testenv-r9-42`.
+THE ARTIFACT FINDER NEEDED NO CHANGE, and that was CONFIRMED rather than assumed. `initial` writes the
+report to `artifacts/<run>/<UTC stamp>/scenario-<label>-junit.xml` — a stamp subdirectory and the
+`all` label — and `scripts/certify.mjs`'s `findScenarioArtifact()` already walks `<run>/` three levels
+deep for `^scenario-.*\.xml$`, so it is blind to both the subdirectory and the label by construction.
+Read back through the real module against the report this unit's own scenario run produced:
+`{"path":"artifacts/20261214T200226Z/scenario-all-junit.xml","sha256":"sha256:ecfa814981ee…"}`. The
+case being discovered in the PAIR changes WHERE the case is read from, not where the RUNNER writes.
+ONE FALSE SENTENCE THE MERGE MADE VISIBLE, FIXED IN THE UNIT THAT OWNS THE TABLE: `./bin/testenv
+certify` with no `--feature` measured **exit 1** and printed "your input was valid and the recipe ran"
+— while `scripts/certify.mjs`'s own `checkFeature()` refuses that same invocation as MISUSE (exit 2)
+and NOTHING had run. The CLI and the phase it calls disagreed about whether anything was started, and
+the human-facing sentence was the false one. `COMMANDS`' `certify` entry now declares
+`required: ["feature"]` (the shape `citation` already uses for `--certificate`), the per-flag reason
+lives in ONE table inside `parse()`, and `certify` gained its own `exitCodes` block, because "the
+recipe failed" describes a verdict-shaped refusal falsely — the same argument that gave `citation` its
+block. Test-first: the new case "via the CLI, certify WITHOUT --feature is misuse (2) and NO child
+process is started" was run against the PREVIOUS `scripts/cli.mjs` first and failed (`# tests 26 / # pass
+25 / # fail 1`), then passed after the change (`26 / 26`). Nothing else in `parse()` moved, and the
+`f (--feature)` / `--working-tree` / `--replace` behaviour is unchanged.
+VERIFIED HERE, with exit codes (every `./bin/testenv` invocation carrying
+`TESTENV_PACK=/home/urgosxd/Desktop/ofk/pairs/llmwiki-agentdoc`, per S10):
+  * `node --test scripts/certify.test.mjs` → 26 tests, 26 pass, 0 fail, exit 0.
+  * `node --test scripts/citation.test.mjs` → 28 tests, 28 pass, 0 fail, exit 0.
+  * `node --test scripts/surface-sentences.test.mjs` → 3 tests, 3 pass, 0 fail, exit 0 (so the merged
+    `AGENTS.md`, `README.md` and `Makefile` header name all five verbs, from `COMMANDS` itself).
+  * `node --test scenarios/lib/lane.population.test.mjs` (this repository's own suite, inherited from
+    `initial`) → 6 tests, 6 pass, 0 fail, exit 0 WITH the selector; without it, case 6 is SKIPPED with
+    its own reason (a linked worktree has no sibling `pairs/`), which is the skip and not a pass.
+  * `./bin/testenv --help` → exit 0, ONE sentence naming all five verbs, five verb lines in order.
+  * `./bin/testenv scenario --help` → exit 0, and it states the three exit-2 case-directory refusals
+    (absent, empty, unreadable) as a "does NOT guarantee" line, plus `TESTENV_LANE` and the discovery.
+  * `./bin/testenv certify --help` → exit 0, six guarantees and four "does NOT guarantee" lines, and
+    now its OWN exit-code block (0 CERTIFIED / 1 NOT CERTIFIED or a refusal about the SUBJECT /
+    2 misuse) plus the bare `--feature <name>` in its usage line.
+  * `./bin/testenv scenario` → **exit 0**, GREEN: the lane resolved the PAIR's case directory
+    (`…/pairs/llmwiki-agentdoc/scenarios`, "exists and holds 1 case file(s)"), the runner passed 3 of
+    3, and the report landed at `artifacts/20261214T200226Z/scenario-all-junit.xml`. No refusal, so
+    none of the three exit-2 states was triggered. The lane was already up and healthy
+    (`llmwiki`, `db-llmwiki`, `provider-stub`, `postgres-agentdoc`, `server`, `web`).
+WHAT THIS ENTRY DOES NOT CLAIM: the full proof set of S13 (a–e) was NOT re-run — the assignment puts
+it in the Lead's next step — so nothing here re-measures the stamps, the two modes, the records on
+disk, or the citation verdicts against the post-rebase program. L12 stays the pre-rebase smoke run and
+its evidence is superseded, but its replacement is the Lead's run, not this entry. `Risk:` for this
+unit: item 3 (the `certify` exit-2 boundary for a missing `--feature` is a CLI contract others may
+already script against, and the merged `scenario` surface is the case-discovery contract the pair
+consumes) and item 6 (the merge's resolutions are prose in two files and a table, so the counterweight
+is the four suites plus the three pages captured above).
