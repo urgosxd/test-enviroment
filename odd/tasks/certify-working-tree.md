@@ -104,9 +104,10 @@ unit that makes them false, so a reader cannot hold the doc and the program apar
   Files: `scripts/certify.mjs`, `scripts/repositories.mjs` (one exported identity primitive, reused),
   `scripts/certify.test.mjs`, `scripts/cli.mjs` (the `certify` command + its page), `Makefile`
   (the `certify` recipe). Commit: pending close-out.
-- [ ] T2 — `citation` verb: S5, S7, S8. Route: gentle-ai-worker.
-  Files: `scripts/citation.mjs`, `scripts/citation.test.mjs`, `scripts/cli.mjs`, `Makefile`.
-  Commit: pending close-out.
+- [x] T2 — `citation` verb: S5, S7, S8. Route: gentle-ai-worker.
+  Files: `scripts/citation.mjs`, `scripts/citation.test.mjs`, `scripts/cli.mjs`, `Makefile`,
+  `scripts/certify.test.mjs` (the stale flag-list pin only, a widening the Lead authorized because the
+  surface grew). Commit: pending close-out.
 - [ ] T3 — the surface sentences: S8, S12. Route: gentle-ai-worker.
   Files: `AGENTS.md`, `README.md`, `scripts/cli.mjs` header, `Makefile` header. Commit: pending close-out.
 - [ ] T4 — THE LIVE PROOF (the gate), both modes, in the order of S13. Route: gentle-ai-worker (it must
@@ -313,3 +314,130 @@ TWO ADVISORIES THE RE-VERIFICATION LEFT OPEN, recorded here so a later unit does
   2. S14's identical-record no-op branch is unit-tested but NOT exercised end to end, because `record`
      needs the docker image stamps to reach the displacement check. T4's live proof is the only place
      that can exercise it, and nothing in this unit claims it was.
+
+L8 — T2 closed (`citation`), one work unit, NOT committed. Observed proof, in the order it was taken:
+  * RED: `node --test scripts/citation.test.mjs` → `ERR_MODULE_NOT_FOUND: Cannot find module
+    'scripts/citation.mjs' imported from 'scripts/citation.test.mjs'`, exit 1 (the cases were written
+    before the module, and the failure is the module's absence).
+  * GREEN: `node --test scripts/citation.test.mjs` → `# tests 22 / # pass 22 / # fail 0`, exit 0.
+  * GREEN: `node --test scripts/certify.test.mjs` → `# tests 25 / # pass 25 / # fail 0`, exit 0.
+  * `./bin/testenv --help` exit 0: ONE sentence naming five verbs — "testenv — bring the stack up, run ONE
+    multi-repository scenario, certify what it tested, cite the record, and take it down" — and five
+    `./bin/testenv <verb>` lines, in order: up, scenario, certify, citation, down.
+  * `./bin/testenv citation --help` exit 0: seven guarantees (the six checks AND their order first) and
+    four "does NOT guarantee" lines, with its own exit-code block (0 CITABLE / 1 REFUSED / 2 misuse)
+    because "the recipe failed" would describe a verdict falsely.
+  * `./bin/testenv citation` exit 2 — `testenv: citation needs --certificate <path> — a citation is about
+    ONE record, and its path is how you name it` + `nothing was started`. Refused by `parse()` before a
+    child process exists, exactly as `--feature` is; NOT declared `refusalIsMisuse`, because GNU make folds
+    every failed recipe into 2 and the verb must not claim it can tell a refusal from a failure.
+  * `./bin/testenv citation --certificate /tmp/does-not-exist.json` exit 1 — `REFUSED 1. the certificate
+    /tmp/does-not-exist.json does not exist or cannot be read (ENOENT …), so there is no record to cite`,
+    then `citation: REFUSED - …`. The verdict line repeats the reason, so a pasted verdict is readable
+    alone.
+  * Differential check against base 5a5de12 (a copy of the commit in `mktemp -d`, since removed): 13 CLI
+    invocations, THREE parser-visible differences, every one the direct consequence of the surface
+    growing — (1) the `--help` index (five verbs, the sentence, citation's usage line, the flag list);
+    (2) `up --nonsense`'s flag list, which now names `--certificate`, `--sha256` and `--local-only`;
+    (3) `upx`'s verb list, which now names `citation`. Exit code and "nothing started" are unchanged in
+    all three, and the other ten invocations (the help pages of up/scenario/certify/down, `up extra`,
+    `--run-id` given twice, `down --scenario x`, `certify --feature bad/name`,
+    `scenario --scenario bad/name`) are byte-identical.
+  * THE PIN MOVED BECAUSE THE SURFACE GREW, by the Lead's explicit widening of this unit's edit surface to
+    `scripts/certify.test.mjs` for that one change. Before: `the flags are: --run-id, --scenario,
+    --feature, --working-tree, --replace`. After: `…, --certificate, --sha256, --local-only`. Added
+    beside it: a STRUCTURAL assertion that the sentence's enumeration equals `Object.keys(FLAGS)` in the
+    table's own order (which is why `FLAGS` is now exported — the test reads the table instead of a
+    second copy of it), so the sentence can never become an INCOMPLETE list without a red and it keeps
+    holding for the next verb's flags. Proven to bite: the same extraction run against an incomplete list
+    (seven names, `--local-only` missing) is rejected by that assertion. Nothing else in
+    `certify.test.mjs` changed and its 25 cases stayed green.
+  * The comparisons that carry this unit's risk (item 3: a weakened check silently turns a stale record
+    into a citable one; item 6: a comparison that looks right and compares the wrong fields): every
+    fixture is built with `certify`'s own `composeRecord` instead of a hand-spelled record, so the reader
+    consumes EXACTLY what the writer writes and a renamed field goes red on either side; check 6 compares
+    `head`, `diffHash` AND `untracked`, with the untracked-only case (identical `head` AND `diffHash`,
+    `untracked` 0 → 1) pinned as the case a two-field comparison would call citable; and a publishable
+    record is proven CITABLE while the current trees are dirty, which is the deliberate asymmetry between
+    the modes. Every case asserts the record's bytes AND the pair directory's file list are unchanged
+    afterwards — a citation never writes.
+NOT covered here, by design, and NOT claimed: the live record and the images it names (T4 owns the run),
+and the surface sentences in `AGENTS.md`, `README.md`, the `cli.mjs` header and the `Makefile` header
+(T3). `scripts/certify.mjs` was READ and not modified: `SCHEMA`, `LOCAL_ONLY_REASON` and
+`MODE_WORKING_TREE` were imported from it rather than re-spelled, and the two record FILE NAMES are
+spelled once in `citation.mjs` because `certify` keeps no constant for them — the coupling is held by
+the suite building its fixtures through `composeRecord`. T2's row is `[x]` from the proof above;
+`Commit: pending close-out`, because this unit is not committed.
+
+L9 — T2 round 2, after the independent read-only verification of L8. Same work unit, still
+`Commit: pending close-out`, no commit. The verifier returned ONE blocker and ONE product gap; both are
+closed here, and its two ready-to-commit regression tests are added.
+
+THE BLOCKER WAS A FALSE CLAIM ABOUT THIS UNIT'S OWN OUTPUT, fixed by making the sentences true:
+  * Measured (verifier and me): on EVERY refusal the number of PASS lines printed was ZERO, because
+    `cite()` accumulated the block in a local array that the throw unwound. Three sentences claimed
+    otherwise — `scripts/citation.mjs`'s header ("a PASS line for every check that RAN"), the comment in
+    `main()` ("The PASS lines that DID run are kept above the refusal"), and `cli.mjs`'s first citation
+    guarantee.
+  * Fix: `cite(input, io, lines)` now pushes into a block OWNED BY `main()` and passes it down, so a
+    refusal keeps the PASS lines of the checks that already ran. Verified through the real door on a real
+    pair: `PASS 1. …readable JSON…`, `PASS 2. …hash to sha256:812941…`, `PASS 3. …verdict is
+    CERTIFIED`, `PASS 4. …tool.commit 5a5de121… is an ancestor of this HEAD 5a5de121…`, then
+    `REFUSED 5. …LOCAL-ONLY…`, then the verdict line. A record that cannot be read still prints NO PASS
+    line, because none ran — that half is pinned too, so the rule cannot decay into "print a line for
+    every check".
+  * The three sentences now describe exactly that, and the guarantee also names the two shapes: `PASS 1..4`
+    above `REFUSED 5.` versus a block that is only `REFUSED 1.` and the verdict.
+  * The verifier's regression case is in the suite as "a refusal KEEPS a PASS line for every check that
+    ran, above the REFUSED line" (asserts the shape `PASS 1., PASS 2., PASS 3., PASS 4., REFUSED 5.,
+    verdict`, and `REFUSED 1., verdict` for an unreadable record).
+  * Observed RED before the fix: the assertion failed with `- 'PASS 1.' … + actual ["REFUSED 5.", …]`.
+
+THE PRODUCT GAP IS A LIMIT OF S1, NOT A BUG, SO THE RECORD WAS MADE HONEST AND THE SPECS WERE NOT
+TOUCHED. New `notCovered` entry in `scripts/certify.mjs` (the only change to that file):
+  id: "untracked-contents"
+  text: "the CONTENTS of untracked paths — this identity binds their presence and their count, so editing
+  a file that is already untracked moves neither the tracked diff nor the count, and a LOCAL-ONLY record
+  of these bytes stays citable through it"
+It is in every record and on every page (the writer's list is the one place, so `certify.test.mjs`'s
+notCovered-id assertion follows it automatically and stayed green). Pinned by the case "the record states
+the LIMIT of the identity — the presence and count of untracked paths, not their contents", which reads
+the id from `NOT_COVERED`, asserts exactly one entry with it, asserts the prose names contents, presence,
+count and the already-untracked case, and reads it back out of the JSON AND the page.
+
+  FINDING FOR THE MANAGER (not actionable inside T2; proposed Spec change, phrased as a proposal):
+  S1 records `untracked` as a COUNT, so a record cannot see the BYTES of an untracked path. Measured
+  repro: a clean scratch repo at HEAD H; `git status` clean → record A with `head H`, `diffHash
+  <empty-diff value>`, `untracked 0`; write ONE untracked file → `head H`, same `diffHash`,
+  `untracked 1` → `citation` refuses (the count moved, and that case is pinned); now EDIT that same
+  untracked file → `head H`, same `diffHash`, `untracked 1` → `citation` returns CITABLE although the
+  bytes it describes changed. Proposed change: hash the untracked paths' CONTENT (path + bytes, sorted)
+  into the identity — a sixth field or an extension of `diffHash` — so the identity binds what the build
+  reads rather than how many things it reads. Until then the record states the limit under
+  `untracked-contents`, so nobody can be misled by what it does not say.
+
+THE OTHER TWO REGRESSION TESTS THE VERIFIER HANDED BACK, adapted to this suite's helpers:
+  * "a tool.commit that is not a sha is refused BEFORE git is invoked at all" — `--output=/tmp/pwn`,
+    `-x`, `HEAD; echo pwned`, `zzzzzzz`, `''`, `" HEAD"`, `../HEAD`. This ALSO caught a false sentence in
+    `scripts/citation.mjs`: the docblock said "The revision is validated first and refused as its own
+    state, with git never invoked", and the code ran `git rev-parse` BEFORE validating. The guard now
+    runs first and reports its head as the literal `(not read)`; the proof is that the case points
+    `dir` at a directory that DOES NOT EXIST, so any git call would throw instead of answering, and the
+    end-to-end half runs with the REAL ancestry reader and no injection, asserting `/tmp/pwn` was never
+    created. Observed RED before the fix: the detail did not say the sha guard had refused (it said the
+    HEAD could not be read), and the `(not read)` head assertion failed.
+  * "the untracked-only drift, end to end on a REAL repository" — a scratch repo, `treeIdentity` before
+    and after ONE untracked file, asserting `head` and `diffHash` are UNCHANGED and `untracked` moved
+    0 → 1, then `compareIdentities` returning exactly
+    `backend: untracked was 0 in the record and is now 1`, then the whole record refused through the
+    program's door with those real identities. It passed on first run, which is the point: it pins
+    behaviour that was already correct, so a later refactor of `compareIdentities` cannot quietly drop
+    the field.
+
+SUITE COUNTS, observed: `node --test scripts/citation.test.mjs` → 26 tests, 26 pass, 0 fail, exit 0
+(was 22; three behaviour cases added and one of them split into two shapes); `node --test
+scripts/certify.test.mjs` → 25 tests, 25 pass, 0 fail, exit 0, unchanged by the new `notCovered` entry
+because that suite reads the ids from the module instead of pinning a literal list.
+`./bin/testenv citation --certificate /tmp/nope.json` exit 1 with `REFUSED 1. … does not exist or cannot
+be read …` then `citation: REFUSED - …`; `./bin/testenv citation --help` exit 0.
+The verifier's scratch directory `/tmp/t2verify.tECqwE` was removed.

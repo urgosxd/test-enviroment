@@ -38,7 +38,7 @@ import path from "node:path";
 
 import { main, composeRecord, findScenarioArtifact, LOCAL_ONLY_REASON, NOT_COVERED } from "./certify.mjs";
 import { treeIdentity, CLEAN_DIFF_HASH } from "./repositories.mjs";
-import { parse, main as cliMain } from "./cli.mjs";
+import { parse, main as cliMain, FLAGS } from "./cli.mjs";
 
 // ---------------------------------------------------------------------------------------
 // Fixtures: the two identities a clean pair answers, and the stamps its images carry
@@ -616,12 +616,33 @@ test("PRESERVE: --run-id and --scenario behave exactly as they did", () => {
   assert.throws(() => parse(["up", "--working-tree"]), /does not take '--working-tree'/);
   assert.throws(() => parse(["up", "--nonsense"]), /is not a flag/);
   // THE FLAG LIST IS PINNED AS EXACT TEXT: this sentence names every flag the CLI knows, so a flag
-  // added to the table without anybody deciding that a human should read it must go red here. (It is
-  // the third parser-visible difference the differential check against 110d110 measured: the base
-  // said "the flags are: --run-id, --scenario".)
+  // added to the table without anybody deciding that a human should read it must go red here. This
+  // sentence is the PARSER'S OWN ENUMERATION, so it grows every time the surface does — `certify`'s
+  // three flags did, and `citation`'s three did — and the pin exists to make that growth a reviewed
+  // line instead of a surprise. The structural assertion below is the rule behind this string.
   assert.throws(
     () => parse(["up", "--nonsense"]),
-    { message: "testenv: 'nonsense' is not a flag.\n  the flags are: --run-id, --scenario, --feature, --working-tree, --replace" },
+    {
+      message:
+        "testenv: 'nonsense' is not a flag.\n  the flags are: --run-id, --scenario, --feature, --working-tree, --replace, --certificate, --sha256, --local-only",
+    },
+  );
+  // AND THE SENTENCE IS THE WHOLE TABLE, in the table's own order. The pin above is one string; this is
+  // the rule that string obeys, so the enumeration cannot become an INCOMPLETE list without going red —
+  // and it keeps holding for the next verb's flags instead of needing the pin re-read by hand each time.
+  const unknownFlag = (() => {
+    try {
+      parse(["up", "--nonsense"]);
+      return null;
+    } catch (error) {
+      return error;
+    }
+  })();
+  assert.ok(unknownFlag !== null, "an unknown flag must be refused, not accepted");
+  assert.deepEqual(
+    unknownFlag.message.split("\n")[1].slice("  the flags are: ".length).split(", ").map((label) => label.slice(2)),
+    Object.keys(FLAGS),
+    "the flag list names every flag in the table, in the table's own order",
   );
   assert.equal(parse(["--help"]).kind, "help");
   assert.equal(parse(["help", "up"]).kind, "help-command");

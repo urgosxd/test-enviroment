@@ -160,6 +160,14 @@ export const NOT_COVERED = Object.freeze([
     id: "real-vendor",
     text: "anything about a real vendor — the provider is the pair's own stub, so no real API, key, quota or model was exercised",
   },
+  {
+    // A LIMIT, STATED AND NOT EXCUSED: the identity binds the presence and the COUNT of untracked
+    // paths, not their bytes. Editing a file that is ALREADY untracked moves neither `diffHash` nor
+    // `untracked`, so a LOCAL-ONLY record of those bytes stays citable through that edit. S1 specifies
+    // the count, so this is the spec's own boundary written down where a reader of the record meets it.
+    id: "untracked-contents",
+    text: "the CONTENTS of untracked paths — this identity binds their presence and their count, so editing a file that is already untracked moves neither the tracked diff nor the count, and a LOCAL-ONLY record of these bytes stays citable through it",
+  },
 ]);
 
 /** How deep the artifact search walks below the run's artifact directory (it is `<run>/<stamp>/`). */

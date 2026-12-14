@@ -61,13 +61,20 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
  * whole of the decision. A value would invite a second spelling of one decision
  * (`--working-tree=false`), and the second spelling is where a `false` eventually means `true`.
  * Giving a boolean flag a value, or giving any flag twice, is misuse with nothing started.
+ *
+ * It is EXPORTED because the refusal that answers an unknown flag ENUMERATES it, and
+ * `scripts/certify.test.mjs` asserts that the enumeration equals this table: the sentence and the table
+ * are one fact, so the test reads the table instead of keeping a second copy of it.
  */
-const FLAGS = Object.freeze({
+export const FLAGS = Object.freeze({
   "run-id": { kind: "value", metavar: "<id>", summary: "run an ISOLATED lane: its own project, network, ports, databases and artifacts" },
   scenario: { kind: "value", metavar: "<name>", summary: "run ONE case by name (default: every case the PAIR's `scenarios/` holds)" },
   feature: { kind: "value", metavar: "<name>", summary: "the feature this certificate is about — the name of its directory under the pair's evidence/" },
   "working-tree": { kind: "boolean", summary: "certify the UNCOMMITTED bytes as they are: LOCAL-ONLY, publishable: false (required when either tree is dirty)" },
   replace: { kind: "boolean", summary: "may displace an existing evidence/<feature>/certificate.json — both sha256 values are printed first" },
+  certificate: { kind: "value", metavar: "<path>", summary: "the record to cite: its certificate.json, or the certificate.txt beside it" },
+  sha256: { kind: "value", metavar: "<hash>", summary: "the sha256 of the bytes you are citing — refused when it is not what the named file hashes to" },
+  "local-only": { kind: "boolean", summary: "claim a LOCAL-ONLY record in this same act — the claim is the human's, and the tool never adds it" },
 });
 
 /**
@@ -142,6 +149,46 @@ export const COMMANDS = Object.freeze([
     ],
   },
   {
+    name: "citation",
+    target: "citation",
+    flags: ["certificate", "sha256", "local-only"],
+    // A citation without a record to cite is not a half answer, it is an unanswered question, so the
+    // path is REQUIRED and is refused by `parse()` before a child process exists — exactly as an
+    // unusable `--feature` is. That refusal is exit 2 for the same reason `--run-id`'s is: nothing
+    // was measured and nothing started.
+    required: ["certificate"],
+    // NO `refusalIsMisuse`, for the same measured reason `certify` above states: GNU make folds EVERY
+    // failed recipe into exit 2 and cannot tell a REFUSED verdict from a failed check. A citation that
+    // READ a record and refused to cite it is a verdict, so it is reported as exit 1 with the accurate
+    // sentence. The invocations that ARE misuse are refused by this file before a child exists (no
+    // `--certificate`, an unknown flag, a boolean flag given a value), and those are the exit 2s.
+    summary: "Decide whether a certificate record may be cited TODAY — six checks, in order, one line each, then the verdict",
+    // A citation ANSWERS: its exit code 1 is a measured REFUSED verdict, printed as a block on stdout
+    // and repeated as one paste-ready line — not a recipe that failed. So the page states its own
+    // codes instead of the generic "the recipe failed" sentence, which would describe it falsely.
+    exitCodes: [
+      "0  CITABLE — every check passed, including the drift check when the record is LOCAL-ONLY",
+      "1  REFUSED — one of the six checks found its subject wanting: the block names which, and the verdict line repeats the reason",
+      "2  misuse: --certificate absent, an unknown flag, a boolean flag given a value — nothing was measured and nothing was started",
+    ],
+    guarantees: [
+      "SIX CHECKS IN THIS ORDER, each printing a PASS line when it passes and a REFUSED line when it refuses: the record is readable and carries schema `testenv/certificate/v1`; `--sha256` (when given) matches the bytes of the file you NAMED; the verdict is `CERTIFIED`; the record's `tool.commit` is an ancestor of this HEAD; a LOCAL-ONLY record has your `--local-only` in this same act; and, for a LOCAL-ONLY record, both components' current tree identities — `head`, `diffHash` AND the untracked count — still match the ones recorded",
+      "a refusal KEEPS the PASS lines of every check that already ran, above the REFUSED line, so the block says how far the checks got: `PASS 1..4` above a `REFUSED 5.` is a record that was readable, matched its hash, was green and was made by this machinery — and a LOCAL-ONLY claim that was not made. A record that could not be read at all has no PASS lines, because none ran",
+      "naming a record's `certificate.txt` reads ITS bytes for the `--sha256` check and takes the FACTS from the `certificate.json` beside it; a `.txt` with no sibling is refused, because a record is a pair and citing half of one is not citing a record",
+      "a LOCAL-ONLY record is citable ONLY when the human passes `--local-only` in the same act: the flag is the human's to give, this program never adds it, and the claim is theirs while the record that it was made is the tool's",
+      "a publishable (clean-mode) record is NOT invalidated by where the working trees went: it names two commit SHAs, and those bytes still exist wherever the trees are now — so the drift check does not apply to it, and the block says so in words",
+      "a record whose `tool.commit` is not an ancestor of this HEAD is refused as machinery that moved: what that machinery measured cannot be re-derived from today's code",
+      "the last line is the verdict alone, meant to be pasted into a report: `citation: CITABLE` or `citation: REFUSED - <reason>`",
+      "it writes NOTHING — not the record, not a log, not a marker: citing a record is a READ, and every case of its suite asserts the record's bytes and the pair directory are unchanged",
+    ],
+    doesNot: [
+      "it does not re-run the scenario, and it does not read the artifact the record names: it decides whether the RECORD may be cited, not whether the run behind it would pass again",
+      "it does not re-read the images or their stamps: the labels a record carries were compared with the trees at certify time and are not re-proven here",
+      "it does not decide whether the change is good — only whether this record may be cited TODAY",
+      "it does not compare a publishable record against the current trees, and it does not judge a record of another schema: that is a format this repository was never promised",
+    ],
+  },
+  {
     name: "down",
     target: "down",
     flags: ["run-id"],
@@ -171,14 +218,21 @@ function flagLabel(name) {
   return FLAGS[name].kind === "boolean" ? `--${name}` : `--${name} ${FLAGS[name].metavar}`;
 }
 
+/**
+ * The usage line of one verb. A REQUIRED flag is written bare and the optional ones in brackets, so the
+ * line says which of the three a human may omit — a bracket around a flag the command refuses to run
+ * without would be the page contradicting `parse()`.
+ */
 function usageLine(command) {
-  return `testenv ${command.name}${command.flags.map((name) => ` [${flagLabel(name)}]`).join("")}`;
+  const required = command.required ?? [];
+  const flags = command.flags.map((name) => (required.includes(name) ? ` ${flagLabel(name)}` : ` [${flagLabel(name)}]`));
+  return `testenv ${command.name}${flags.join("")}`;
 }
 
 /** The index: every verb, what each one takes, and the two exit codes that are not success. */
 export function helpText() {
   const lines = [];
-  lines.push("testenv — bring the stack up, run ONE multi-repository scenario, certify what it tested, take it down");
+  lines.push("testenv — bring the stack up, run ONE multi-repository scenario, certify what it tested, cite the record, and take it down");
   lines.push("");
   lines.push("  usage:  testenv <command> [flags]");
   lines.push("          testenv help [<command>]      this index, or one command's page");
@@ -191,6 +245,7 @@ export function helpText() {
   lines.push("    ./bin/testenv up          bring the stack up and seed its Stack");
   lines.push("    ./bin/testenv scenario    run the one multi-repository case against it");
   lines.push("    ./bin/testenv certify     write down what those two proved together, and what they did not");
+  lines.push("    ./bin/testenv citation    decide whether that record may be cited today, and why not if it may not");
   lines.push("    ./bin/testenv down        stop and remove the containers and the network, keeping volumes");
   lines.push("");
   lines.push("  RUN_ID=<id> isolates a lane: its own project, network, subnet, published ports, databases,");
@@ -240,13 +295,16 @@ export function commandHelp(command) {
   for (const line of command.doesNot) lines.push(`    - ${line}`);
   lines.push("");
   lines.push("  exit codes");
-  lines.push("    0  the recipe is green");
-  lines.push("    1  the recipe failed (its own exit code is printed on stderr first)");
-  lines.push(
+  // A verb that ANSWERS rather than runs states its own codes: `citation`'s 1 is a REFUSED verdict on
+  // stdout, not a recipe that failed, and the generic sentence would describe it falsely.
+  const generic = [
+    "0  the recipe is green",
+    "1  the recipe failed (its own exit code is printed on stderr first)",
     command.refusalIsMisuse === true
-      ? "    2  misuse, OR this command's own declared refusal where NOTHING was measured — nothing is started"
-      : "    2  misuse: bad flag, bad value, unknown command — nothing is started",
-  );
+      ? "2  misuse, OR this command's own declared refusal where NOTHING was measured — nothing is started"
+      : "2  misuse: bad flag, bad value, unknown command — nothing is started",
+  ];
+  for (const line of command.exitCodes ?? generic) lines.push(`    ${line}`);
   return `${lines.join("\n")}\n`;
 }
 
@@ -318,6 +376,18 @@ export function parse(argv, baseEnv = process.env) {
     provided.set(name, value);
   }
 
+  // A command may declare a flag it cannot run without. `citation` without a record to cite measures
+  // nothing and answers nothing, so it is refused HERE — before a child process exists — with the same
+  // exit code 2 as an unusable `--run-id`. Declared per command (`required`), so the sentence is
+  // generated from one table instead of being hard-coded beside the flag definitions.
+  const absent = (command.required ?? []).filter((name) => !provided.has(name));
+  if (absent.length > 0) {
+    const why = absent.includes("certificate")
+      ? "a citation is about ONE record, and its path is how you name it"
+      : "without it the command has nothing to work on";
+    throw new UsageError(`testenv: ${command.name} needs ${absent.map((name) => flagLabel(name)).join(" and ")} — ${why}\n  nothing was started`);
+  }
+
   const env = { ...baseEnv };
   // The run identity is the derivation's own rule: an id it refuses is refused HERE, before a child
   // exists, and the refusal is the module's sentence rather than a copy of it.
@@ -360,6 +430,14 @@ export function parse(argv, baseEnv = process.env) {
   }
   if (provided.get("working-tree") === true) env.CERTIFY_WORKING_TREE = "1";
   if (provided.get("replace") === true) env.CERTIFY_REPLACE = "1";
+  // CITATION'S INPUTS travel the same way. Nothing is validated beyond the flag's SHAPE: a path that
+  // cannot be read is `citation`'s check 1 and a hash that is not the file's is its check 2, and both
+  // of those are VERDICTS about the record (exit 1) rather than a typo to fix here (exit 2).
+  const certificate = provided.get("certificate");
+  if (certificate !== undefined) env.CITATION_CERTIFICATE = certificate;
+  const sha256 = provided.get("sha256");
+  if (sha256 !== undefined) env.CITATION_SHA256 = sha256;
+  if (provided.get("local-only") === true) env.CITATION_LOCAL_ONLY = "1";
 
   return { kind: "dispatch", command, env };
 }

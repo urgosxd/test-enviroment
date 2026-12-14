@@ -65,7 +65,7 @@ FRONTEND_SERVICES := postgres-agentdoc server web
 # host directory, so two runs never share a workspace.
 PROVIDER_MODE_FILE := $(RUN_WORKDIR)/provider-mode
 
-.PHONY: up repos scenario certify down
+.PHONY: up repos scenario certify citation down
 
 # BRING IT UP. Order is the dependency order, not a convenience: the database must be HEALTHY before
 # the schema runner connects, the schema must be replayed before the listener touches `wiki.*`, and
@@ -147,3 +147,18 @@ certify:
 	@$(MAKE) --no-print-directory up
 	node scripts/certify.mjs stamps
 	@status=0; $(MAKE) --no-print-directory scenario || status=$$?; node scripts/certify.mjs record --scenario-exit "$$status"
+
+# CITATION: may that record be cited TODAY, and if not, why not.
+#
+# A READ AND NOTHING ELSE: no docker, no compose, no build, no network, and no write anywhere — not the
+# record, not a log, not a marker. The six checks and their order live in `scripts/citation.mjs`, which
+# says what each one refuses; this recipe is only the door, and it is the door because `./bin/testenv`
+# is the one entry point a human types.
+#
+# The inputs are ALREADY ON THE ENVIRONMENT: `./bin/testenv citation --certificate <path>` validates
+# `--certificate`, `--sha256` and `--local-only` before a child process exists and exports
+# CITATION_CERTIFICATE, CITATION_SHA256 and CITATION_LOCAL_ONLY, exactly as it does for certify. The
+# recipe passes no argument and takes none, so there is one place a value is read and one spelling of
+# it. The verdict line (`citation: CITABLE` / `citation: REFUSED - <reason>`) is printed here verbatim.
+citation:
+	@node scripts/citation.mjs

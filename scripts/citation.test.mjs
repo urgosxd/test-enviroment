@@ -1,0 +1,736 @@
+/**
+ * @file scripts/citation.test.mjs
+ * @description WHAT `citation` MUST REFUSE, proven offline: the six checks, their ORDER, and the fact
+ * that citing a record writes nothing at all.
+ *
+ * ## What this file is
+ *
+ *   node --test scripts/citation.test.mjs
+ *
+ * Every case goes through the module's public door — `main(argv, io)` — and asserts three things
+ * together, never fewer: the EXIT CODE, the decisive SENTENCE, and, through {@link fingerprint}, that
+ * the record's bytes AND its pair directory's file list are unchanged. A citation is a READ; a case
+ * that only checked the exit code would not notice a citation that answered correctly and wrote a
+ * marker beside the record it had just declared citable.
+ *
+ * ## Why the records are built with `certify`'s own composer
+ *
+ * `composeRecord` is the WRITER of the format. Building every fixture with it — instead of
+ * hand-spelling a record here — is what proves this reader consumes EXACTLY what that writer writes:
+ * a field renamed on either side goes red here, which is the only way a coupling like this can be kept
+ * honest. A hand-written fixture would agree with the reader by construction and prove nothing.
+ *
+ * ## What is injected, and the two places it is not
+ *
+ * The identity reader, the git ancestry check and the file reader arrive through `io`, so no case here
+ * needs the pair's product checkouts, a real core history, or a permission bit. The two deliberate
+ * exceptions are the ones that must not be faked:
+ *
+ *   * the ancestry check is proven against a scratch `git` repository — commit A, a record naming A,
+ *     then a branch from BEFORE A whose HEAD does not contain it;
+ *   * the drift check is proven with an UNTRACKED-ONLY difference, because that is the exact case a
+ *     `head` + `diffHash` comparison would silently get wrong (an untracked file the build reads moves
+ *     no tracked diff at all).
+ */
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import { ancestryOf, compareIdentities, main as citeMain } from "./citation.mjs";
+import { composeRecord, LOCAL_ONLY_REASON, MODE_COMMITTED, MODE_WORKING_TREE, NOT_COVERED, SCHEMA } from "./certify.mjs";
+import { CLEAN_DIFF_HASH, treeIdentity } from "./repositories.mjs";
+import { commandHelp, helpText, main as cliMain, parse } from "./cli.mjs";
+
+// ---------------------------------------------------------------------------------------
+// Fixtures: the two identities a pair answers, in the shape `certify` records them
+// ---------------------------------------------------------------------------------------
+
+const TOOL = Object.freeze({ commit: "0123456789abcdef0123456789abcdef01234567", branch: "feat/certify-working-tree" });
+const HEAD_NOW = "7".repeat(40);
+const BACKEND_HEAD = "d5173379e8be41eb2ea8055755f735b78e8e915b";
+const FRONTEND_HEAD = "eb5a430c5dcd68713ef4dcd4f37d42cf91194cb5";
+const BACKEND_DIRTY = "sha256:1111111111111111";
+const FRONTEND_DIRTY = "sha256:2222222222222222";
+
+const CITABLE_LINE = "citation: CITABLE";
+
+/** One identity, exactly as `scripts/repositories.mjs`'s `treeIdentity` answers it. */
+function component(name, head, overrides = {}) {
+  return {
+    name,
+    path: `/somewhere/${name}`,
+    head,
+    branch: name === "backend" ? "detached" : "main",
+    gitRef: name === "backend" ? "HEAD" : "main",
+    dirty: false,
+    changed: 0,
+    changedPaths: [],
+    untracked: 0,
+    diffHash: CLEAN_DIFF_HASH,
+    ...overrides,
+  };
+}
+
+const CLEAN = () => [component("backend", BACKEND_HEAD), component("frontend", FRONTEND_HEAD)];
+const LOCAL = () => [
+  component("backend", BACKEND_HEAD, { dirty: true, changed: 2, diffHash: BACKEND_DIRTY }),
+  component("frontend", FRONTEND_HEAD, { dirty: true, changed: 1, diffHash: FRONTEND_DIRTY }),
+];
+
+function sha256Of(bytes) {
+  return `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+}
+
+function scratchRoot(t) {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "citation-test-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  return directory;
+}
+
+/**
+ * A record PAIR on disk, written by `certify`'s own composer: `certificate.json` and
+ * `certificate.txt`, in `evidence/<feature>/`, exactly where `certify` puts them.
+ */
+function writePair(root, { feature = "two-agents", identities = CLEAN(), mode = MODE_COMMITTED, scenarioExit = 0, tool = TOOL } = {}) {
+  const localOnly = mode === MODE_WORKING_TREE;
+  const composed = composeRecord({
+    feature,
+    decision: { mode, localOnly, publishable: !localOnly },
+    identities,
+    tool,
+    images: [],
+    scenario: {
+      exit: scenarioExit,
+      artifact: "artifacts/testenv/20260102T030405Z/scenario-all-junit.xml",
+      artifactSha256: `sha256:${"a".repeat(64)}`,
+      verdict: `the scenario's own runner exited ${scenarioExit}`,
+    },
+    generatedAt: "2026-01-02T03:04:05Z",
+  });
+  const directory = path.join(root, "evidence", feature);
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(path.join(directory, "certificate.json"), composed.json);
+  writeFileSync(path.join(directory, "certificate.txt"), composed.text);
+  return { directory, json: path.join(directory, "certificate.json"), txt: path.join(directory, "certificate.txt") };
+}
+
+/** The pair directory's file list AND every byte in it: the assertion surface for "nothing was written". */
+function fingerprint(directory) {
+  const entries = existsSync(directory) ? readdirSync(directory, { withFileTypes: true }) : [];
+  const files = entries.map((entry) => `${entry.isDirectory() ? "dir:" : "file:"}${entry.name}`).sort();
+  const bytes = {};
+  for (const entry of entries) {
+    if (entry.isFile()) bytes[entry.name] = readFileSync(path.join(directory, entry.name), "utf8");
+  }
+  return { files, bytes };
+}
+
+/**
+ * One citation, both streams captured, the pair fingerprinted before and AFTER.
+ *
+ * The fingerprint is asserted on EVERY case that names a pair directory, which is what makes "a
+ * citation is a read" a measurement instead of a claim.
+ */
+function citation(argv, { watch, env = {}, identities, ancestry, readBytes } = {}) {
+  const before = watch === undefined ? undefined : fingerprint(watch);
+  const out = [];
+  const err = [];
+  const io = {
+    env,
+    out: { write: (chunk) => out.push(chunk) },
+    err: { write: (chunk) => err.push(chunk) },
+    identities: () => (identities === undefined ? CLEAN() : identities),
+  };
+  // `ancestry: null` means "use the program's REAL reader" — the default a human gets — which is what
+  // the sha-guard case needs: the guard must hold without an injected answer.
+  if (ancestry !== null) {
+    io.ancestry = ancestry ?? (() => ({ ancestor: true, head: HEAD_NOW, detail: `merge-base says ${TOOL.commit} is an ancestor` }));
+  }
+  if (readBytes !== undefined) io.readBytes = readBytes;
+
+  const code = citeMain(argv, io);
+  if (before !== undefined) {
+    assert.deepEqual(fingerprint(watch), before, "a citation is a READ: the record's bytes and the pair directory's file list are unchanged");
+  }
+  const text = out.join("");
+  const lines = text.split("\n").filter((line) => line !== "");
+  return { code, out: text, err: err.join(""), lines, last: lines[lines.length - 1] };
+}
+
+/** Every refusal: exit 1, one REFUSED line naming its check, and a paste-ready verdict line. */
+function assertRefused(result, check, patterns) {
+  assert.equal(result.code, 1, `expected a verdict (1), got ${result.code}: ${result.out}${result.err}`);
+  assert.equal(result.err, "", "a verdict's block is ONE stream: nothing is written to stderr");
+  assert.match(result.lines[result.lines.length - 2], new RegExp(`^REFUSED ${check}\\. `), `the failing check is named: ${result.out}`);
+  assert.match(result.last, /^citation: REFUSED - /, `the final line is the verdict alone: ${result.last}`);
+  for (const pattern of patterns) {
+    assert.match(result.out, pattern);
+    assert.match(result.last, pattern, "the verdict line is self-contained: a reader who pastes it must not need the block above it");
+  }
+}
+
+// ---------------------------------------------------------------------------------------
+// S5 — checks 1..6 in order, and the block a human pastes into a report
+// ---------------------------------------------------------------------------------------
+
+test("S5: a publishable CERTIFIED record passes all six checks in order and ends with 'citation: CITABLE'", (t) => {
+  const root = scratchRoot(t);
+  const pair = writePair(root);
+  const result = citation([], { watch: pair.directory, env: { CITATION_CERTIFICATE: pair.json } });
+
+  assert.equal(result.code, 0, result.out + result.err);
+  assert.equal(result.err, "");
+  assert.equal(result.last, CITABLE_LINE, "the last line is the verdict ALONE, which is what a human pastes");
+  const passes = result.lines.filter((line) => line.startsWith("PASS "));
+  assert.equal(passes.length, 6, `one line per check: ${result.out}`);
+  for (let check = 1; check <= 6; check += 1) assert.match(passes[check - 1], new RegExp(`^PASS ${check}\\. `));
+  // Check 2 without a --sha256 still makes the act reproducible: the file's own sha256 is printed.
+  assert.match(result.out, new RegExp(sha256Of(readFileSync(pair.json)).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  // Check 6 for a publishable record is a PASS and not a skip: the trees are simply not its subject.
+  assert.match(result.out, /publishable[\s\S]*commit SHAs/);
+});
+
+test("S5: a missing certificate file is REFUSED naming the file (1)", (t) => {
+  const root = scratchRoot(t);
+  const absent = path.join(root, "evidence", "gone", "certificate.json");
+  const result = citation([], { watch: path.join(root, "evidence"), env: { CITATION_CERTIFICATE: absent } });
+  assertRefused(result, 1, [/does not exist or cannot be read/, new RegExp(absent.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))]);
+  assert.equal(existsSync(path.join(root, "evidence", "gone")), false, "a refusal creates nothing");
+});
+
+test("S5: a file that exists but cannot be read is REFUSED too, and the sentence says so (1)", (t) => {
+  const root = scratchRoot(t);
+  const pair = writePair(root);
+  const unreadable = () => {
+    const error = new Error(`EACCES: permission denied, open '${pair.json}'`);
+    error.code = "EACCES";
+    throw error;
+  };
+  const result = citation([], { watch: pair.directory, env: { CITATION_CERTIFICATE: pair.json }, readBytes: unreadable });
+  assertRefused(result, 1, [/cannot be read/, /EACCES/]);
+});
+
+test("S5: naming a record's .txt hashes ITS bytes and takes the FACTS from the certificate.json beside it", (t) => {
+  const root = scratchRoot(t);
+  const pair = writePair(root);
+  const named = citation([], { watch: pair.directory, env: { CITATION_CERTIFICATE: pair.txt } });
+  assert.equal(named.code, 0, named.out + named.err);
+  assert.equal(named.last, CITABLE_LINE);
+  assert.match(named.out, /^PASS 1\..*certificate\.json beside it/m, "the facts come from the sibling");
+  assert.match(named.out, new RegExp(sha256Of(readFileSync(pair.txt)).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), "the hash is of the file the human NAMED");
+  assert.doesNotMatch(named.out, new RegExp(sha256Of(readFileSync(pair.json)).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), "and not of the sibling");
+
+  // THE DECISIVE HALF: change only the SIBLING's verdict and the .txt facts must follow it, because a
+  // page that disagreed with its record would be a second answer to one question.
+  const document = JSON.parse(readFileSync(pair.json, "utf8"));
+  writeFileSync(pair.json, `${JSON.stringify({ ...document, verdict: "NOT CERTIFIED" }, null, 2)}\n`);
+  const followed = citation([], { watch: pair.directory, env: { CITATION_CERTIFICATE: pair.txt } });
+  assertRefused(followed, 3, [/NOT CERTIFIED/]);
+});
+
+test("S5: a .txt with no sibling certificate.json is REFUSED — a record is a pair, and half of one is not a record (1)", (t) => {
+  const root = scratchRoot(t);
+  const directory = path.join(root, "evidence", "half");
+  mkdirSync(directory, { recursive: true });
+  const half = path.join(directory, "certificate.txt");
+  writeFileSync(half, "certificate — half\nverdict: CERTIFIED\n");
+  const result = citation([], { watch: directory, env: { CITATION_CERTIFICATE: half } });
+  assertRefused(result, 1, [/certificate\.json/, /a record is a PAIR/, /citing half of one is not citing a record/]);
+});
+
+test("S5: a JSON document that is not a record, and a record of another schema, are REFUSED naming what they carry (1)", (t) => {
+  const root = scratchRoot(t);
+  const directory = path.join(root, "evidence", "noise");
+  mkdirSync(directory, { recursive: true });
+
+  const notJson = path.join(directory, "certificate.json");
+  writeFileSync(notJson, "certificate - not JSON at all\n");
+  assertRefused(citation([], { watch: directory, env: { CITATION_CERTIFICATE: notJson } }), 1, [/not a JSON document/]);
+
+  writeFileSync(notJson, `${JSON.stringify({ schema: "testenv/certificate/v2", verdict: "CERTIFIED" }, null, 2)}\n`);
+  assertRefused(citation([], { watch: directory, env: { CITATION_CERTIFICATE: notJson } }), 1, [
+    /testenv\/certificate\/v2/,
+    new RegExp(SCHEMA.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
+  ]);
+});
+
+test("S5: --sha256 matching the named bytes passes, and a mismatch is REFUSED naming BOTH values (1)", (t) => {
+  const root = scratchRoot(t);
+  const pair = writePair(root);
+  const actual = sha256Of(readFileSync(pair.json));
+
+  const matched = citation(["--sha256", actual], { watch: pair.directory, env: { CITATION_CERTIFICATE: pair.json } });
+  assert.equal(matched.code, 0, matched.out + matched.err);
+  assert.equal(matched.last, CITABLE_LINE);
+  assert.match(matched.out, /^PASS 2\..*matches/m);
+
+  const wrong = `sha256:${"f".repeat(64)}`;
+  const refused = citation([], { watch: pair.directory, env: { CITATION_CERTIFICATE: pair.json, CITATION_SHA256: wrong } });
+  assertRefused(refused, 2, [new RegExp(wrong), new RegExp(actual.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))]);
+});
+
+test("S5: a verdict that is not CERTIFIED is REFUSED naming the verdict the record carries (1)", (t) => {
+  const root = scratchRoot(t);
+  const pair = writePair(root, { scenarioExit: 1 });
+  const result = citation([], { watch: pair.directory, env: { CITATION_CERTIFICATE: pair.json } });
+  assertRefused(result, 3, [/NOT CERTIFIED/, /red run/]);
+});
+
+test("S5: a tool.commit that is not an ancestor of this HEAD is REFUSED — machinery moved (1)", (t) => {
+  const root = scratchRoot(t);
+  const pair = writePair(root);
+  const result = citation([], {
+    watch: pair.directory,
+    env: { CITATION_CERTIFICATE: pair.json },
+    ancestry: () => ({ ancestor: false, head: HEAD_NOW, detail: `${TOOL.commit} is not an ancestor of HEAD` }),
+  });
+  assertRefused(result, 4, [
+    new RegExp(TOOL.commit),
+    new RegExp(HEAD_NOW),
+    /not the machinery at HEAD/,
+    /machinery moved/,
+  ]);
+});
+
+test("S5: a LOCAL-ONLY record is REFUSED without --local-only, naming the record's own reason and whose flag it is (1)", (t) => {
+  const root = scratchRoot(t);
+  const pair = writePair(root, { mode: MODE_WORKING_TREE, identities: LOCAL() });
+  const result = citation([], { watch: pair.directory, env: { CITATION_CERTIFICATE: pair.json }, identities: LOCAL() });
+  assertRefused(result, 5, [
+    new RegExp(LOCAL_ONLY_REASON.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
+    /the human's to give/,
+    /never adds it/,
+  ]);
+  // THE CLAIM IS THEIRS: without the flag, the drift check below never even runs, so a drifted tree
+  // cannot be the reason a LOCAL-ONLY record was refused here.
+  assert.doesNotMatch(result.out, /^REFUSED 6\./m);
+});
+
+test("S5: the same LOCAL-ONLY record is CITABLE with --local-only, whether the flag comes as an argument or through the CLI's environment", (t) => {
+  const root = scratchRoot(t);
+  const pair = writePair(root, { mode: MODE_WORKING_TREE, identities: LOCAL() });
+
+  const byArgument = citation(["--certificate", pair.json, "--local-only"], { watch: pair.directory, identities: LOCAL() });
+  assert.equal(byArgument.code, 0, byArgument.out + byArgument.err);
+  assert.equal(byArgument.last, CITABLE_LINE);
+  assert.match(byArgument.out, /^PASS 5\..*--local-only was given/m);
+
+  const byEnvironment = citation([], { watch: pair.directory, env: { CITATION_CERTIFICATE: pair.json, CITATION_LOCAL_ONLY: "1" }, identities: LOCAL() });
+  assert.equal(byEnvironment.code, 0, byEnvironment.out + byEnvironment.err);
+  assert.equal(byEnvironment.last, CITABLE_LINE);
+});
+
+test("S5: drift by diffHash is REFUSED naming the component, the recorded value and the current value (1)", (t) => {
+  const root = scratchRoot(t);
+  const pair = writePair(root, { mode: MODE_WORKING_TREE, identities: LOCAL() });
+  const moved = LOCAL();
+  moved[0] = { ...moved[0], diffHash: "sha256:9999999999999999" };
+  const result = citation(["--local-only"], { watch: pair.directory, env: { CITATION_CERTIFICATE: pair.json }, identities: moved });
+  assertRefused(result, 6, [/backend/, new RegExp(BACKEND_DIRTY), /sha256:9999999999999999/]);
+});
+
+test("S5: drift by head is REFUSED naming both heads (1)", (t) => {
+  const root = scratchRoot(t);
+  const pair = writePair(root, { mode: MODE_WORKING_TREE, identities: LOCAL() });
+  const moved = LOCAL();
+  moved[1] = { ...moved[1], head: "3".repeat(40) };
+  const result = citation(["--local-only"], { watch: pair.directory, env: { CITATION_CERTIFICATE: pair.json }, identities: moved });
+  assertRefused(result, 6, [/frontend/, new RegExp(FRONTEND_HEAD), new RegExp("3".repeat(40))]);
+});
+
+test("S5: drift by the UNTRACKED COUNT ALONE is REFUSED — the case a head+diffHash comparison would pass", (t) => {
+  const root = scratchRoot(t);
+  const recorded = LOCAL();
+  const pair = writePair(root, { mode: MODE_WORKING_TREE, identities: recorded });
+
+  // The current tree differs from the recorded one ONLY by a file git does not track. Adding it moves
+  // NO tracked diff, so `head` and `diffHash` are IDENTICAL — asserted here, because that identity is
+  // what makes this case the one that would otherwise be declared citable.
+  const moved = LOCAL();
+  moved[0] = { ...moved[0], untracked: 1 };
+  assert.equal(moved[0].head, recorded[0].head);
+  assert.equal(moved[0].diffHash, recorded[0].diffHash);
+  assert.notEqual(moved[0].untracked, recorded[0].untracked);
+
+  const result = citation(["--local-only"], { watch: pair.directory, env: { CITATION_CERTIFICATE: pair.json }, identities: moved });
+  assertRefused(result, 6, [/backend/, /untracked/, /was 0/, /is now 1/]);
+
+  // The comparison is this module's own literal rule, so it is also proven where it lives.
+  const problems = compareIdentities(recorded, moved);
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /backend: untracked/);
+});
+
+test("S5: the untracked-only drift, end to end on a REAL repository — the two fields agree, the COUNT moves", (t) => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "citation-untracked-real-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", ["-C", directory, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  git("init", "-q");
+  git("config", "user.email", "case@example.com");
+  git("config", "user.name", "case");
+  writeFileSync(path.join(directory, "file.txt"), "committed bytes\n");
+  git("add", "file.txt");
+  git("commit", "-q", "-m", "the bytes");
+
+  // The record is made against a CLEAN tree; then ONE UNTRACKED path appears and nothing else changes.
+  const recorded = treeIdentity("backend", directory);
+  assert.equal(recorded.untracked, 0);
+  assert.equal(recorded.diffHash, CLEAN_DIFF_HASH);
+  writeFileSync(path.join(directory, "untracked.txt"), "bytes no commit carries\n");
+  const moved = treeIdentity("backend", directory);
+
+  // The fields a two-field comparison trusts are IDENTICAL — which is exactly why this case is the one
+  // that would otherwise be declared citable, and why the comparison has to include `untracked`.
+  assert.equal(moved.head, recorded.head, "the tracked HEAD did not move");
+  assert.equal(moved.diffHash, recorded.diffHash, "the tracked diff did not move: that is what makes this case invisible to it");
+  assert.equal(moved.untracked, 1, "the count did move");
+
+  const problems = compareIdentities([recorded], [moved]);
+  assert.equal(problems.length, 1, `exactly one difference: ${problems.join("; ")}`);
+  assert.equal(problems[0], "backend: untracked was 0 in the record and is now 1");
+
+  // And the record is refused through the program's door, with those REAL identities.
+  const root = scratchRoot(t);
+  const pair = writePair(root, { mode: MODE_WORKING_TREE, identities: [recorded, LOCAL()[1]] });
+  const result = citation(["--local-only"], {
+    watch: pair.directory,
+    env: { CITATION_CERTIFICATE: pair.json },
+    identities: [moved, LOCAL()[1]],
+  });
+  assertRefused(result, 6, [/backend/, /untracked was 0 in the record and is now 1/]);
+});
+
+test("S6: the record states the LIMIT of the identity — the presence and count of untracked paths, not their contents", (t) => {
+  const entry = NOT_COVERED.find((item) => item.id === "untracked-contents");
+  assert.ok(entry !== undefined, "the record must carry this limit under a stable id");
+  assert.equal(NOT_COVERED.filter((item) => item.id === "untracked-contents").length, 1, "said once, not twice");
+  assert.match(entry.text, /contents/i, "the limit names what it does NOT bind");
+  assert.match(entry.text, /presence/, "and what it does");
+  assert.match(entry.text, /count/, "including the count, which is the field that moves when a path is added");
+  assert.match(entry.text, /already untracked/, "and the case a reader will hit: editing a file that is already untracked");
+
+  // Read from the RECORD a human gets, not only from the module: the page and the JSON both carry it.
+  const root = scratchRoot(t);
+  const pair = writePair(root, { mode: MODE_WORKING_TREE, identities: LOCAL() });
+  const record = JSON.parse(readFileSync(pair.json, "utf8"));
+  assert.ok(
+    record.notCovered.some((item) => item.id === "untracked-contents"),
+    "a record built by certify carries the limit, so a reader of the record cannot be misled by omitting it",
+  );
+  assert.ok(readFileSync(pair.txt, "utf8").includes("untracked-contents"), "and so does the page beside it");
+});
+
+test("S5: a publishable record STAYS citable while the current trees are dirty — it names commits, not trees", (t) => {
+  const root = scratchRoot(t);
+  const pair = writePair(root);
+  const dirtyNow = LOCAL();
+  dirtyNow[0] = { ...dirtyNow[0], untracked: 3 };
+  const result = citation([], { watch: pair.directory, env: { CITATION_CERTIFICATE: pair.json }, identities: dirtyNow });
+  assert.equal(result.code, 0, result.out + result.err);
+  assert.equal(result.last, CITABLE_LINE);
+  assert.match(result.out, /^PASS 6\..*publishable/m);
+});
+
+test("S5: the ORDER is part of the rule — a record failing two checks names the EARLIER one", (t) => {
+  const root = scratchRoot(t);
+  const pair = writePair(root, { scenarioExit: 1, mode: MODE_WORKING_TREE, identities: LOCAL() });
+  // Fails check 3 (verdict), check 4 (ancestry) and check 5 (no --local-only) at once.
+  const result = citation([], {
+    watch: pair.directory,
+    env: { CITATION_CERTIFICATE: pair.json },
+    identities: [component("backend", "1".repeat(40)), component("frontend", "2".repeat(40))],
+    ancestry: () => ({ ancestor: false, head: HEAD_NOW, detail: "not an ancestor" }),
+  });
+  assertRefused(result, 3, [/NOT CERTIFIED/]);
+  assert.doesNotMatch(result.out, /^REFUSED [456]\./m);
+  assert.doesNotMatch(result.out, /^PASS 3\./m, "the checks after the failing one are not run, so they print nothing");
+
+  // Check 1 precedes check 2: a file that does not exist is refused as a missing record, not as a
+  // hash mismatch.
+  const missing = citation(["--sha256", "sha256:00"], { watch: path.join(root, "evidence"), env: { CITATION_CERTIFICATE: path.join(root, "evidence", "none", "certificate.json") } });
+  assertRefused(missing, 1, [/does not exist or cannot be read/]);
+});
+
+test("S5: a refusal KEEPS a PASS line for every check that ran, above the REFUSED line", (t) => {
+  const root = scratchRoot(t);
+  const pair = writePair(root, { mode: MODE_WORKING_TREE, identities: LOCAL() });
+  const result = citation([], { watch: pair.directory, env: { CITATION_CERTIFICATE: pair.json }, identities: LOCAL() });
+  assertRefused(result, 5, [new RegExp(LOCAL_ONLY_REASON.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))]);
+
+  // THE BLOCK A HUMAN PASTES, in shape: how far the checks got, where they stopped, and the verdict.
+  // The four checks before check 5 PASSED and the reader must be able to see that — a refusal whose
+  // block began at `REFUSED 5.` would silently hide that the record was readable, its hash matched, its
+  // verdict was green and its machinery was here.
+  const shape = result.lines.map((line) => line.match(/^(?:PASS|REFUSED) \d\./)?.[0] ?? "verdict");
+  assert.deepEqual(shape, ["PASS 1.", "PASS 2.", "PASS 3.", "PASS 4.", "REFUSED 5.", "verdict"]);
+
+  // THE OTHER HALF, without which the rule could be "print a line for every check" instead of "for
+  // every check that RAN": a record that cannot be read has no PASS lines at all, because none ran.
+  const unreadable = citation([], {
+    watch: path.join(root, "evidence"),
+    env: { CITATION_CERTIFICATE: path.join(root, "evidence", "none", "certificate.json") },
+  });
+  assertRefused(unreadable, 1, [/does not exist or cannot be read/]);
+  const nothingRan = unreadable.lines.map((line) => line.match(/^(?:PASS|REFUSED) \d\./)?.[0] ?? "verdict");
+  assert.deepEqual(nothingRan, ["REFUSED 1.", "verdict"], "no check passed, so no PASS line is printed");
+});
+
+test("S5: a tool.commit that is not a sha is refused BEFORE git is invoked at all", (t) => {
+  // `dir` DOES NOT EXIST. If the guard ran after a `git rev-parse`, that call would throw and this case
+  // would fail with a git error instead of the guard's own sentence — so an answer here IS the proof
+  // that nothing was spawned. A record is a file this program did not write, so a value that looks like
+  // an option (`--output=/tmp/pwn`) must never reach a git command line.
+  const nowhere = path.join(os.tmpdir(), "citation-no-such-checkout");
+  assert.equal(existsSync(nowhere), false, "the fixture directory must not exist, or the proof is void");
+  for (const commit of ["--output=/tmp/pwn", "-x", "HEAD; echo pwned", "zzzzzzz", "", " HEAD", "../HEAD"]) {
+    const answer = ancestryOf(commit, { dir: nowhere });
+    assert.equal(answer.ancestor, false, `'${commit}' must not be an ancestor`);
+    assert.equal(answer.head, "(not read)", `'${commit}': no HEAD was read, so the answer must not claim one`);
+    assert.match(answer.detail, /is not a commit sha/, `'${commit}' is refused as its own state`);
+    assert.match(answer.detail, /git was not invoked/, `'${commit}': the guard runs before git, and says so`);
+  }
+
+  // And through the program's own door, with the REAL ancestry reader and no injection: the record's
+  // `--output=/tmp/pwn` is refused as a bad sha, and no file appears where a git option would have put it.
+  const root = scratchRoot(t);
+  const pair = writePair(root, { tool: { commit: "--output=/tmp/pwn", branch: "main" } });
+  const result = citation([], { watch: pair.directory, env: { CITATION_CERTIFICATE: pair.json }, ancestry: null });
+  assertRefused(result, 4, [/--output=\/tmp\/pwn/, /is not a commit sha/]);
+  assert.equal(existsSync("/tmp/pwn"), false, "a value from a record was never handed to git");
+});
+
+// ---------------------------------------------------------------------------------------
+// S5(c) — the real ancestry check, on a scratch repository
+// ---------------------------------------------------------------------------------------
+
+test("S5: tool.commit must be an ancestor of HEAD — proven on a scratch repository, branch from BEFORE the commit", (t) => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "citation-git-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", ["-C", directory, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  git("init", "-q");
+  git("config", "user.email", "case@example.com");
+  git("config", "user.name", "case");
+  writeFileSync(path.join(directory, "machinery.mjs"), "export const version = 1;\n");
+  git("add", "machinery.mjs");
+  git("commit", "-q", "-m", "before");
+  const before = git("rev-parse", "HEAD");
+  writeFileSync(path.join(directory, "machinery.mjs"), "export const version = 2;\n");
+  git("add", "machinery.mjs");
+  git("commit", "-q", "-m", "the machinery the record names");
+  const recorded = git("rev-parse", "HEAD");
+
+  const ancestor = ancestryOf(recorded, { dir: directory });
+  assert.equal(ancestor.ancestor, true, `at ${recorded} the record's own commit IS an ancestor`);
+  assert.equal(ancestor.head, recorded);
+
+  // A branch from BEFORE the recorded commit: its HEAD does not contain it.
+  git("checkout", "-q", "-b", "earlier", before);
+  const moved = ancestryOf(recorded, { dir: directory });
+  assert.equal(moved.ancestor, false, "the recorded machinery is NOT an ancestor of this HEAD");
+  assert.equal(moved.head, before);
+  assert.match(moved.detail, /not an ancestor/);
+
+  // A commit this checkout has never seen is not an ancestor either, and says which state it is in.
+  const unknown = ancestryOf("f".repeat(40), { dir: directory });
+  assert.equal(unknown.ancestor, false);
+  assert.match(unknown.detail, /cannot resolve/);
+
+  // The whole check, through the module's own door, with the REAL `git merge-base --is-ancestor`.
+  const root = mkdtempSync(path.join(os.tmpdir(), "citation-real-ancestry-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const pair = writePair(root, { tool: { commit: recorded, branch: "main" } });
+  const result = citation([], {
+    watch: pair.directory,
+    env: { CITATION_CERTIFICATE: pair.json },
+    ancestry: (commit) => ancestryOf(commit, { dir: directory }),
+  });
+  assertRefused(result, 4, [new RegExp(recorded), new RegExp(before), /not the machinery at HEAD/]);
+});
+
+// ---------------------------------------------------------------------------------------
+// The exit codes: 2 is THIS PROGRAM'S OWN MISUSE, and nothing was measured
+// ---------------------------------------------------------------------------------------
+
+test("S5/S7: a malformed invocation is misuse (2) and prints no block at all", (t) => {
+  const root = scratchRoot(t);
+  const pair = writePair(root);
+  const cases = [
+    { argv: [], env: {}, pattern: /--certificate <path> is required/ },
+    { argv: ["--certificate"], env: {}, pattern: /'--certificate' needs a value/ },
+    { argv: ["--certificate", pair.json, "--nonsense"], env: {}, pattern: /'--nonsense' is not an argument/ },
+    { argv: [pair.json], env: {}, pattern: /unexpected argument/ },
+    { argv: ["--certificate", pair.json, "--local-only=1"], env: {}, pattern: /takes no value/ },
+    { argv: ["--certificate", pair.json, "--certificate", pair.json], env: {}, pattern: /given twice/ },
+  ];
+  for (const one of cases) {
+    const result = citation(one.argv, { watch: pair.directory, env: one.env });
+    assert.equal(result.code, 2, `'${one.argv.join(" ")}' must be misuse: ${result.out || result.err}`);
+    assert.equal(result.out, "", "nothing was measured, so no PASS/REFUSED block was printed");
+    assert.match(result.err, one.pattern);
+  }
+});
+
+// ---------------------------------------------------------------------------------------
+// S7/S8 — the surface: the CLI's flags, its required value, and one sentence of five verbs
+// ---------------------------------------------------------------------------------------
+
+test("S7: the CLI parses citation's flags into the environment the recipe reads, and requires --certificate", () => {
+  const dispatch = parse(["citation", "--certificate", "/tmp/record.json", "--local-only"]);
+  assert.equal(dispatch.kind, "dispatch");
+  assert.equal(dispatch.command.name, "citation");
+  assert.equal(dispatch.command.target, "citation");
+  // NO misuse claim, for the reason `certify` states: GNU make reports every failed recipe as 2.
+  assert.equal(dispatch.command.refusalIsMisuse, undefined);
+  assert.equal(dispatch.env.CITATION_CERTIFICATE, "/tmp/record.json");
+  assert.equal(dispatch.env.CITATION_LOCAL_ONLY, "1");
+  assert.equal("CITATION_SHA256" in dispatch.env, false);
+
+  assert.equal(parse(["citation", "--certificate=/tmp/record.json", "--sha256", "sha256:abc"]).env.CITATION_SHA256, "sha256:abc");
+  assert.throws(() => parse(["citation"]), /needs --certificate <path>/);
+  assert.throws(() => parse(["citation", "--certificate"]), /needs a value/);
+  assert.throws(() => parse(["citation", "--certificate", "/x", "--local-only=1"]), /takes no value/);
+  assert.throws(() => parse(["citation", "--certificate", "/x", "--working-tree"]), /does not take '--working-tree'/);
+});
+
+test("S7: through the CLI, a missing --certificate starts NOTHING, and a citation that REFUSED is exit 1", async () => {
+  const calls = [];
+  const out = [];
+  const err = [];
+  const misuse = await cliMain(["citation"], {
+    out: { write: (chunk) => out.push(chunk) },
+    err: { write: (chunk) => err.push(chunk) },
+    env: {},
+    run: (call) => {
+      calls.push(call);
+      return { status: 0 };
+    },
+  });
+  assert.equal(misuse, 2, err.join(""));
+  assert.equal(calls.length, 0, "a missing --certificate must not reach make, and must not reach citation either");
+  assert.equal(out.join(""), "", "nothing was started, so nothing was printed");
+  assert.match(err.join(""), /citation needs --certificate <path>/);
+  assert.match(err.join(""), /nothing was started/);
+
+  // The recipe reports any failed step as exit 2 (GNU make's habit). A citation that READ a record and
+  // refused it is a verdict, so the CLI must report 1 and must not call it REFUSED-by-misuse.
+  const callsAfter = [];
+  const errAfter = [];
+  const refused = await cliMain(["citation", "--certificate", "/tmp/record.json"], {
+    out: { write: () => {} },
+    err: { write: (chunk) => errAfter.push(chunk) },
+    env: {},
+    run: (call) => {
+      callsAfter.push(call);
+      return { status: 2 };
+    },
+  });
+  assert.equal(refused, 1, errAfter.join(""));
+  assert.equal(callsAfter.length, 1);
+  assert.equal(callsAfter[0].args.join(" "), "--no-print-directory citation");
+  assert.doesNotMatch(errAfter.join(""), /REFUSED/, "a verdict is not folded into a misuse refusal");
+  assert.match(errAfter.join(""), /That is exit 1, not 2/);
+});
+
+test("S8: the index page lists five verbs in one sentence, and citation's page says what it guarantees and what it does not", () => {
+  const index = helpText();
+  assert.match(
+    index,
+    /^testenv — bring the stack up, run ONE multi-repository scenario, certify what it tested, cite the record, and take it down$/m,
+    "the first line is ONE sentence naming all five verbs",
+  );
+  const listed = index.split("\n").filter((line) => /^ {4}\.\/bin\/testenv \w+/.test(line)).map((line) => line.trim().split(/\s+/)[1]);
+  assert.deepEqual(listed, ["up", "scenario", "certify", "citation", "down"], "five verbs, in the order they are used");
+
+  const page = commandHelp(parse(["citation", "--help"]).command);
+  assert.match(page, /make target: citation/);
+  // The guarantees state the six checks AND their order, the human's flag, and the publishable half.
+  assert.match(page, /SIX CHECKS IN THIS ORDER/);
+  for (const subject of ["schema", "sha256", "CERTIFIED", "ancestor", "--local-only", "untracked"]) {
+    assert.ok(page.includes(subject), `the page names ${subject} as one of the checks`);
+  }
+  assert.match(page, /the claim is theirs/);
+  assert.match(page, /publishable[\s\S]*NOT invalidated by where the working trees went/);
+  // And the doesNot half: three things it explicitly refuses to be.
+  assert.match(page, /does not re-run the scenario/);
+  assert.match(page, /does not re-read the images/);
+  assert.match(page, /only whether this record may be cited TODAY/);
+});
+
+// ---------------------------------------------------------------------------------------
+// PRESERVE — the verbs that existed before this one keep their own behaviour
+// ---------------------------------------------------------------------------------------
+
+test("PRESERVE: up, scenario, certify and down parse and dispatch exactly as they did", () => {
+  assert.equal(parse(["up"]).command.target, "up");
+  assert.equal(parse(["scenario", "--scenario", "the-one-case"]).env.SCENARIO, "the-one-case");
+  const certify = parse(["certify", "--feature", "two-agents", "--working-tree"]);
+  assert.equal(certify.env.CERTIFY_FEATURE, "two-agents");
+  assert.equal(certify.env.CERTIFY_WORKING_TREE, "1");
+  assert.equal(parse(["down"]).command.target, "down");
+  // A flag exists once and is refused per command: `up` does not take citation's flags, and an
+  // unknown flag is still answered with the flag list.
+  assert.throws(() => parse(["up", "--certificate", "/x"]), /does not take '--certificate'/);
+  assert.throws(() => parse(["up", "--nonsense"]), /is not a flag/);
+  assert.throws(() => parse(["upx"]), /is not a command/);
+});
+
+// ---------------------------------------------------------------------------------------
+// THE TWO DURABLE PROBES the independent re-verification handed back with COMMITTABLE
+// ---------------------------------------------------------------------------------------
+
+test("S5: the PAGE door — a .txt names a LOCAL-ONLY record, and the refusal still shows PASS 1..4 above REFUSED 5", (t) => {
+  const root = scratchRoot(t);
+  const pair = writePair(root, { mode: MODE_WORKING_TREE, identities: LOCAL() });
+  // The human names the PAGE; the bytes hashed are the page's and the facts are its sibling's. A
+  // refusal must keep the same shape through this door as through the JSON one — six lines, no more.
+  const result = citation([], { watch: pair.directory, env: { CITATION_CERTIFICATE: pair.txt }, identities: LOCAL() });
+
+  assert.equal(result.code, 1, result.out + result.err);
+  assert.equal(result.err, "", "a verdict's block is ONE stream");
+  assert.equal(result.lines.length, 6, `four PASS lines, the REFUSED line and the verdict: ${result.out}`);
+  assert.deepEqual(
+    result.lines.map((line) => line.match(/^(?:PASS|REFUSED) \d\./)?.[0] ?? "verdict"),
+    ["PASS 1.", "PASS 2.", "PASS 3.", "PASS 4.", "REFUSED 5.", "verdict"],
+  );
+  assert.match(result.lines[0], /certificate\.json/, "PASS 1 names the sibling it took its facts from");
+  assert.match(result.last, /^citation: REFUSED - /);
+});
+
+test("S6: the DISCLOSED LIMIT is true — editing a file that is ALREADY untracked leaves the identity, and the comparison, unchanged", (t) => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "citation-limit-real-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", ["-C", directory, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  git("init", "-q");
+  git("config", "user.email", "case@example.com");
+  git("config", "user.name", "case");
+  writeFileSync(path.join(directory, "file.txt"), "committed bytes\n");
+  git("add", "file.txt");
+  git("commit", "-q", "-m", "the bytes");
+  writeFileSync(path.join(directory, "untracked.txt"), "first bytes\n");
+
+  const recorded = treeIdentity("backend", directory);
+  assert.equal(recorded.untracked, 1);
+
+  // EDIT the bytes of the file that is ALREADY untracked. The path is the same and the count is the
+  // same, so nothing the identity binds has moved — this is precisely the LIMIT disclosed under the
+  // `untracked-contents` id in `notCovered`, proven rather than asserted. IF the identity ever binds
+  // those bytes, THIS CASE MUST CHANGE WITH THAT ENTRY — the two statements are one claim.
+  writeFileSync(path.join(directory, "untracked.txt"), "completely different bytes\n");
+  const afterEdit = treeIdentity("backend", directory);
+
+  assert.equal(afterEdit.head, recorded.head, "the tracked HEAD is the same");
+  assert.equal(afterEdit.diffHash, recorded.diffHash, "no tracked diff moved");
+  assert.equal(afterEdit.untracked, recorded.untracked, "the count is the same, so the comparison cannot see the edit");
+  assert.deepEqual(compareIdentities([recorded], [afterEdit]), [], "the identity says the trees are the ones recorded");
+
+  // And the record still says so out loud, under the id the limit is disclosed with.
+  assert.ok(
+    NOT_COVERED.some((entry) => entry.id === "untracked-contents"),
+    "the record still carries the limit this case proves, so a reader is never told less than the tool knows",
+  );
+});
