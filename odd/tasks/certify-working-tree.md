@@ -110,9 +110,10 @@ unit that makes them false, so a reader cannot hold the doc and the program apar
   surface grew). Commit: pending close-out.
 - [x] T3 — the surface sentences: S8, S12. Route: gentle-ai-worker.
   Files: `AGENTS.md`, `README.md`, `scripts/cli.mjs` header, `Makefile` header. Commit: pending close-out.
-- [ ] T4 — THE LIVE PROOF (the gate), both modes, in the order of S13. Route: gentle-ai-worker (it must
+- [x] T4 — THE LIVE PROOF (the gate), both modes, in the order of S13. Route: gentle-ai-worker (it must
   make and revert the deliberate product edits). No commit of its own: the evidence is the verdict and
-  the head it verified. Commit: pending close-out.
+  the head it verified, `3124a3751c8f7e9c8528bf3422315a4a8339fca0` (see L12).
+  Commit: pending close-out.
 - [ ] T5 — close-out: Commit cells, the verifier verdict, the final `## Log` entry.
   Route: gentle-ai-worker + ship. Commit: pending close-out.
 
@@ -541,3 +542,180 @@ What this unit did NOT do: no behaviour change, no `Makefile` recipe, no `COMMAN
 line, no pair, no product checkout, no commit. `node --test scripts/certify.test.mjs` → 25/25 and
 `node --test scripts/citation.test.mjs` → 28/28 unchanged; `./bin/testenv --help` exit 0 with the one
 sentence and the five verbs.
+
+L12 — THE PRE-REBASE SMOKE RUN (T4's live proof, both modes, in S13's order), taken at head
+`3124a3751c8f7e9c8528bf3422315a4a8339fca0` (branch `feat/certify-working-tree`).
+READ THIS ENTRY AS HISTORY, NOT AS CURRENT EVIDENCE. It was measured against a branch built on
+`initial` at `110d110`, before `initial` moved to `9109ad3` (the case moved into the pair, the lane
+handed to it through `TESTENV_LANE`, three exit-2 refusals, the run identity threaded through the
+scenario verb). Everything below therefore describes a program that no longer exists on this branch:
+the proof was re-taken AFTER the rebase and that run is L13, which SUPERSEDES this entry. The entry is
+kept — not deleted — because it is honest evidence of what was measured then, and because the failures
+it recorded are the reason the later run's schema and environment checks exist.
+THE ONE FACT BELOW THAT IS NO LONGER TRUE: the empty probe commit `3124a37` named as "the branch head"
+was dropped with `git reset --mixed 9100002` before the rebase, because the rule it measured (13a) is
+being replaced. The measurement it produced, and the fact that it did NOT refuse, stand as recorded.
+T4's row is `[x]` from the observed runs below and from nothing else; `Commit: pending close-out`.
+WHAT THE LIVE MEASUREMENT ACTUALLY COVERS, so no reader has to infer it: S3(a/b/c) and S5(a/b/c/d) are
+exercised end to end; S2 is exercised in its POSITIVE half (labels read and compared, record hash ==
+label hash) and NOT in its refusal half; S4, S9, S10 are exercised throughout. NOT exercised live, each
+with its reason stated rather than hidden: S2's "cannot prove this image came from these bytes" refusal
+(structurally unreachable through `./bin/testenv`, since `up --build` re-stamps before `stamps` reads),
+S3(d)'s untracked-only case, and S14's identical-record no-op. All three remain unit-tested only, and
+this entry does not claim otherwise.
+PRODUCTS, exactly as found, at the end: backend `d5173379e8be41eb2ea8055755f735b78e8e915b` detached and
+CLEAN; frontend `eb5a430c5dcd68713ef4dcd4f37d42cf91194cb5` on `main` and CLEAN. `git status --short` is
+EMPTY in both. No commit, no branch operation and no HEAD move happened in either, and both deliberate
+edits were reverted with exactly `git -C <component> checkout -- <one file>`.
+THE PAIR was written ONLY under `evidence/`: `?? evidence/` is the whole of its `git status --short`,
+nothing modified. Its HEAD moved twice during this session for reasons outside this feature
+(`fd5c8bd` → `aca520b`) and T4 neither moved it nor committed in it.
+EVERY `./bin/testenv` invocation carried `TESTENV_PACK=/home/urgosxd/Desktop/ofk/pairs/llmwiki-agentdoc`
+(L3), exported once per shell; without it nothing renders from this linked worktree (S10).
+THE TWO DELIBERATE EDITS of proof (a) — one line each, inside each component's docker build context,
+syntactically safe, reverted verbatim:
+  * backend `packages/wiki/src/dimensions/index.ts` + `// testenv T4 working-tree proof: one harmless
+    uncommitted line, reverted before the clean run.` — inside `COPY packages ./packages` and therefore
+    inside the `tsup` bundle.
+  * frontend `web/src/main.tsx` + the same line — inside the `web/` build context and its
+    `COPY src ./src`. The `web/` context was chosen over `server/` for one measured reason: `server/`'s
+    Dockerfile runs `RUN apk add --no-cache su-exec` AFTER `COPY scripts`, so any `server/` edit
+    invalidates a layer that needs a package fetch, and this unit may not need the network. `web/`'s
+    only post-COPY step is `npx tsc --noEmit && npx vite build`, which is local. Measured, not assumed:
+    both certify runs below completed with no package download.
+FAILED STEP, RECORDED AND NOT SMOOTHED. The FIRST `./bin/testenv certify --feature two-agents
+--working-tree` exited 1 and never reached `stamps`: `make[1]: *** [Makefile:99: up] Error 1`,
+`dependency failed to start: container testenv-server-1 is unhealthy`, and the container's own log said
+`{"level":"error","message":"fatal","error":"database \"frontend_test\" does not exist"}`. Cause, and it
+is ENVIRONMENT state rather than the feature or the edits: the persisted volume
+`testenv_agentdoc-pgdata` was initialised 2026-12-12 with `POSTGRES_DB=harness_test`, postgres creates
+`POSTGRES_DB` ONLY on first volume init, and `scripts/run-profile.mjs` derives
+`RUN_FRONTEND_DB=frontend_test` today — so that volume can never satisfy the current derivation. No
+pair compose file and no product file was edited to get past it (that was forbidden and was not done).
+The repair was ONE statement against the stack's own scratch database:
+`docker exec testenv-postgres-agentdoc-1 psql -U agentdocumentor -d postgres -c 'CREATE DATABASE
+frontend_test OWNER agentdocumentor'` (exit 0; `harness_test` left untouched). The exact command was
+then re-run and is the run reported below. Anything else single-failure-shaped is reported as such
+instead of being worked around.
+PROOF a — the dirty run. `./bin/testenv certify --feature two-agents --working-tree` → **exit 0**,
+`certify: verdict CERTIFIED — mode working-tree (LOCAL-ONLY), publishable: false`. Two identities, both
+`dirty: true`, `changed: 1`, `untracked: 0`: backend `diffHash sha256:3624519a527cb257`, frontend
+`diffHash sha256:f5805caf63f1e1c3`. Both heads equal to the two product HEADs above, branches `detached`
+and `main`. The stamps were read INDEPENDENTLY of the tool's prose, with
+`docker image inspect --format '{{json .Config.Labels}}'`:
+`testenv/llmwiki:local` → `testenv.stamp.diff=sha256:3624519a527cb257`, `testenv.stamp.head=d5173379…`;
+`testenv/agentdoc-server:local` AND `testenv/agentdoc-web:local` → `testenv.stamp.diff=sha256:f5805caf63f1e1c3`,
+`testenv.stamp.head=eb5a430c…`. Both EQUAL the record's `diffHash` for that component, so the record and
+the images name one string. `testenv/provider-stub:local` also carries a stamp
+(`sha256:e3b0c44298fc1c14`, the empty-diff hash of the pair's own stub subtree) and `stamps` reports it
+as `ignored: provider-stub (not a component this manifest declares)`, which is S2's deliberate scoping.
+`docker ps -a` showed the lane healthy: `llmwiki`, `db-llmwiki`, `provider-stub`, `postgres-agentdoc`,
+`server`, `web` Up (healthy), `migrate-llmwiki` `Exited (0)`. Scenario: exit 0, artifact
+`artifacts/20261214T195051Z/scenario-all-junit.xml`, `sha256:87e678011839d0e8695b936ef582b3e73abee5b8edc1281f2cb1e743185e7cd1`
+(`sha256sum` of the file agrees), the runner's own `pass 3 / fail 0`. Record written at
+`evidence/two-agents/certificate.json` (`sha256:1ebbf42544792041bc1430e642fb2f0f24d97be492607b9951a38bde547ba10c`)
+plus `certificate.txt`. OBSERVED IMPERFECTION, not smoothed: `images[]` lists `testenv/llmwiki:local`
+TWICE, because `llmwiki` and `migrate-llmwiki` are two services rendering one image; the record is
+correct about the facts and redundant about the image.
+PROOF b — citation decides TODAY. On that LOCAL-ONLY record:
+`citation --certificate …/two-agents/certificate.json` → **exit 1**, `PASS 1..4` then `REFUSED 5.` naming
+LOCAL-ONLY, quoting the record's own reason sentence, and saying whose flag it is. With the RIGHT
+`--sha256 sha256:1ebbf425…` → **exit 1**, `PASS 1..5`-shape unchanged and still `REFUSED 5.`. With a
+WRONG hash → **exit 1**, `REFUSED 2.` naming both values. With `--local-only` → **exit 0**,
+`PASS 1..6`, `citation: CITABLE`. Then ONE byte changed in ONE component (frontend `web/src/main.tsx`,
+`one harmless` → `One harmless`, 1 byte, the backend untouched) → **exit 1**, `REFUSED 6.`:
+`frontend: diffHash was sha256:f5805caf63f1e1c3 in the record and is now sha256:db7ec109bcc4828d`, with
+the backend's hash unchanged in the same output. The frontend's own `git status --short` still showed
+only the same one modified path, which is the point: a ONE-BYTE move is enough.
+PROOF c — revert, and the sentence that matters. Both edits reverted with `git checkout -- <file>`;
+`git status --short` EMPTY in both; backend `d5173379e8be…` detached (branch output empty), frontend
+`eb5a430c5dcd68713ef4dcd4f37d42cf91194cb5` on `main`. THE LOCAL-ONLY RECORD IS NOW UNCITABLE EVEN WITH
+THE FLAG: `citation --local-only` → **exit 1**, `PASS 1..5`, `REFUSED 6.` — `backend: diffHash was
+sha256:3624519a527cb257 in the record and is now sha256:e3b0c44298fc1c14; frontend: diffHash was
+sha256:f5805caf63f1e1c3 in the record and is now sha256:e3b0c44298fc1c14` — `a LOCAL-ONLY record
+describes bytes nobody else can reproduce, so it stops being citable the moment those bytes move`.
+PROOF d — the clean run and the machinery. `./bin/testenv certify --feature two-agents-clean` → **exit 0**,
+`mode committed`, `publishable: true`, both `diffHash sha256:e3b0c44298fc1c14`, both `dirty: false`
+naming the two commit SHAs, the four images stamped with the CLEAN identity, scenario exit 0 with
+artifact `artifacts/20261214T195224Z/scenario-all-junit.xml`
+(`sha256:b9ed77983dd25632ac2c7dd400239a9fe4522a20323b2ac54c37026f9c970f7c`), record
+`sha256:571f66fedb676de3fe59e609d7f19ff7b15a991aba4d2c192e561dcf814de6fd`. `citation` on it → **exit 0**,
+`PASS 1..6`, `citation: CITABLE`, no extra flag.
+THE MACHINERY CHECK, BOTH HALVES, MEASURED RATHER THAN ASSUMED — and the two halves DISAGREE, which is
+the honest finding:
+  * 13a, a harmless DESCENDANT (empty) commit: `git commit --allow-empty -m "chore(odd): empty probe
+    commit, no bytes changed — T4 machinery check 13a"` → HEAD `9100002` → `3124a37`, and `git show --stat`
+    shows NO file. Re-running `citation` on the clean record → **exit 0, CITABLE**: `PASS 4. the record's
+    tool.commit 9100002… is an ancestor of this HEAD 3124a37…`. It did NOT refuse, and that is correct
+    under the ancestry rule S5(c) states. This commit is KEPT (it is the branch head) and not pushed;
+    it is the only probe commit made.
+  * 13b, HEAD moved OFF the machinery, ran in TWO parts because the first is not measurable as written.
+    (i) EXACTLY as instructed, `git checkout --detach initial` → HEAD `9109ad3`, then
+    `./bin/testenv citation --certificate …/two-agents-clean/certificate.json` → **exit 2**,
+    `testenv: 'citation' is not a command. the three verbs are: up, scenario, down`. FAILED AS A
+    MACHINERY PROBE, and the reason is structural: the base commit PREDATES the verb, so `citation.mjs`
+    is not on disk there (`git cat-file -e initial:scripts/citation.mjs` → absent) and check 4 is never
+    reached. This part therefore proves "the machinery is gone", NOT "check 4 refuses".
+    (ii) So the rule itself was measured at a commit that CARRIES the verb and is not descended from the
+    record's `tool.commit`: `git checkout --detach 9fde0b0` (the citation commit; `merge-base
+    --is-ancestor 9100002 HEAD` → NO) → `./bin/testenv citation …` → **exit 1**, `PASS 1..3`, `REFUSED 4.
+    the record's tool.commit 91000020754b… is not an ancestor of this HEAD 9fde0b0d61c0be…: the machinery
+    that produced this record is not the machinery at HEAD, so machinery moved`. RESTORED with
+    `git checkout feat/certify-working-tree`, HEAD back at `3124a3751c8f7e9c8528bf3422315a4a8339fca0`.
+    Which half refused: 13b did (once measured at a commit that has the verb); 13a did not.
+PROOF e — the help pages, all three **exit 0**: `./bin/testenv --help` opens with ONE sentence naming all
+five verbs and lists `up, scenario, certify, citation, down`; `certify --help` states the identity fields
+and the 16-hex `testenv.stamp.diff` string, the stamp refusal, the two modes and the displacement rule;
+`citation --help` states the six checks and their order, the kept PASS lines, and its own 0/1/2 block.
+`certify` promises a RECORD of what these bytes did together and explicitly does NOT prove the
+components' suites, contracts, a browser flow or a real vendor, does not judge whether a change may
+merge, never rebuilds or re-stamps an image, and never touches the network or a product checkout.
+`citation` promises a TODAY verdict over six named checks and explicitly does NOT re-run the scenario,
+does not re-read the images, does not judge the change, and does not compare a publishable record with
+the trees. ONE IMPERFECTION OBSERVED AND NOT FIXED HERE (T4 may not edit scripts): `certify --help`'s
+exit-code block still reads `1 the recipe failed (its own exit code is printed on stderr first)`, while
+the observed behaviour of a verdict-shaped refusal is exit 1 with the sentence `That is exit 1, not 2:
+your input was valid and the recipe ran.` — the page is vaguer than the program, and `citation --help`
+already carries the accurate per-verb block.
+EXTRA MEASUREMENT (E1), beyond S13's list, because S3(c) is a spec this unit was told to exercise live
+and it is reachable for free through the only entry point: with the backend re-dirtied by the same one
+line, `./bin/testenv certify --feature s3c-probe` (NO `--working-tree`) → **exit 1**,
+`certify: refusing to name an uncommitted tree as if it were a commit — backend (HEAD d5173379…,
+diffHash sha256:3624519a527cb257, 1 tracked and 0 untracked path(s)…)`, stopped at `plan` with NO build,
+and `evidence/` still holds only the two features — so the refusal names the component and the flag and
+creates nothing. Reverted with `git checkout -- packages/wiki/src/dimensions/index.ts`; both products
+CLEAN again at the exact HEADs. While the products were dirty the PUBLISHABLE record stayed CITABLE
+(`citation … two-agents-clean/certificate.json` → exit 0), which is S5's documented asymmetry measured
+rather than asserted.
+SIDE EFFECT TO REPORT, NOT MINE AND NOT FIXED: the branch `initial` MOVED during this session, from
+`110d110` (the base S13 and the spec name) to `9109ad3` (`feat: discover the cases in the pair and hand
+the lane to them`), committed in the shared main checkout by another session. It does not change this
+feature's history (`git log --oneline 110d110..HEAD` and `initial..HEAD` both print the same four
+commits: `5a5de12`, `9fde0b0`, `9100002`, `3124a37`), and 13b was still done as instructed. The pair's
+HEAD moved the same way (`fd5c8bd` → `aca520b`).
+COMMANDS AS RUN, with exit codes, in order (every `./bin/testenv` one with `TESTENV_PACK` exported):
+`git status`/`rev-parse`/`branch` on the four repositories (0) · `node scripts/pack-path.mjs --shell` (0) ·
+the two one-line appends (0) · `git status --short` + `git diff --stat` in both products (0) ·
+`node scripts/repositories.mjs provenance` (1 — `FAIL frontend: require_clean is true`, see below) ·
+`CERTIFY_FEATURE=two-agents CERTIFY_WORKING_TREE=1 node scripts/certify.mjs plan` (0) ·
+`./bin/testenv certify --feature two-agents --working-tree` (1 — the FAILED step above) ·
+`docker logs testenv-server-1` / `docker exec … psql -c '\l'` / `CREATE DATABASE frontend_test` (0) ·
+`./bin/testenv certify --feature two-agents --working-tree` (0) · `docker image inspect --format
+'{{json .Config.Labels}}'` ×4 (0) · `docker ps -a` (0) · `sha256sum` of the artifact (0) ·
+`./bin/testenv citation --certificate …/two-agents/certificate.json` (1) · with `--sha256 <right>` (1) ·
+with `--sha256 <wrong>` (1) · with `--local-only` (0) · one-byte `sed -i` on `web/src/main.tsx` (0) ·
+`citation --local-only` (1) · `git checkout --` ×2 (0) · `citation --local-only` (1) ·
+`./bin/testenv certify --feature two-agents-clean` (0) · `citation … two-agents-clean` (0) ·
+`git commit --allow-empty` (0) · `citation … two-agents-clean` (0) · `git checkout --detach initial` (0) ·
+`./bin/testenv citation …` (2) · `git checkout --detach 9fde0b0` (0) · `./bin/testenv citation …` (1) ·
+`git checkout feat/certify-working-tree` (0) · `./bin/testenv --help` (0) · `certify --help` (0) ·
+`citation --help` (0) · E1 re-dirty + `./bin/testenv certify --feature s3c-probe` (1) + revert (0) ·
+final `git status`/`log` on the four repositories (0). Scratch logs live in `/tmp/t4-proof/` (outside
+every repository); no scratch path is in any worktree.
+ONE MORE OBSERVATION FOR THE MANAGER, unmet and unfixed here: `node scripts/repositories.mjs provenance`
+exits 1 while the frontend is deliberately dirty, because the pair's manifest declares
+`require_clean: true` for the frontend and `inspect()` still enforces it. `certify --working-tree` is the
+verb built for exactly that state (S3b, S11) and is unaffected — it never routes through the refusal —
+so the two answers disagree about design on purpose; a reader of `provenance` alone would think the
+two-agent case is forbidden. Proposed, not done: say so in `provenance`'s own output, or have the
+manifest declare `require_clean: false` for the frontend the way the backend already does.
