@@ -1,11 +1,15 @@
 # testenv — one multi-repository scenario, nothing else
 
 This repository is a **system-test environment**: it brings a two-repository stack up, runs **ONE**
-scenario that proves the two products agree, and takes the stack down. That is the whole surface.
+scenario that proves the two products agree, writes down what those two proved together, decides
+whether that record may still be cited, and takes the stack down — `up`, `scenario`, `certify`,
+`citation`, `down`. That is the whole surface.
 
 ```bash
 ./bin/testenv up          # bring the stack up, wait on Docker's health, seed its Stack
 ./bin/testenv scenario    # run the ONE multi-repository case against it
+./bin/testenv certify     # write down what those two proved together, and what they did not
+./bin/testenv citation    # decide whether that record may be cited today, and why not if it may not
 ./bin/testenv down        # remove the containers and the network; the volumes are KEPT
 ```
 
@@ -14,11 +18,13 @@ scenario that proves the two products agree, and takes the stack down. That is t
 
 ## What it deliberately is NOT
 
-There is **no certificate ladder, no gate and no feature validation** here. The previous history of
-this repository carried a `certify` verb, a suite of gates over the environment's own rules, a
-census, an evidence register and the records that justified them; all of it was deleted, and the
-copy that still has it is the archive at `/home/urgosxd/Desktop/ofk/_archive-pre-reset/core`.
-A verb that is not `up`, `scenario` or `down` is refused rather than unimplemented.
+There is **no ladder and no feature validation** here. What exists is ONE record per feature,
+binding two component tree identities to one bring-up and one scenario, and a check that decides
+whether that record may still be cited. The previous history of this repository carried the ladder
+itself — a suite of gates over the environment's own rules, a census, an evidence register and the
+records that justified them — and all of that was deleted; the copy that still has it is the archive
+at `/home/urgosxd/Desktop/ofk/_archive-pre-reset/core`. A verb that is not one of the five above is
+refused rather than unimplemented.
 
 ## The topology
 
@@ -85,6 +91,18 @@ source, same slug. Its header states what it proves and what it does not. `scena
 stays here, because it is the only thing that knows how to talk to a running lane, and its report
 lands in `artifacts/<run>/scenario-*.xml` — red runs included. A pair whose `scenarios/` holds no
 case file is REFUSED (exit 2), never reported as an empty green.
+
+## The record
+
+`certify` writes ONE record per feature into the PAIR, at `evidence/<feature>/certificate.json` (the
+machine) and `certificate.txt` (the human), because the pair owns its records: it names both
+components' tree identities — uncommitted bytes included, marked `LOCAL-ONLY` — this core's own
+commit, the scenario's artifact and sha256, the verdict, and what it does not cover.
+
+`citation` decides whether that record may be cited TODAY, and refuses naming the reason when the
+verdict is not `CERTIFIED`, when `--sha256` is not the file's hash, when the machinery moved, or when
+a `LOCAL-ONLY` record's bytes are no longer the bytes it describes — a `LOCAL-ONLY` record being
+citable only when a human passes `--local-only` in the same act.
 
 ## Journal
 

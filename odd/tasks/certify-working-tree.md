@@ -108,7 +108,7 @@ unit that makes them false, so a reader cannot hold the doc and the program apar
   Files: `scripts/citation.mjs`, `scripts/citation.test.mjs`, `scripts/cli.mjs`, `Makefile`,
   `scripts/certify.test.mjs` (the stale flag-list pin only, a widening the Lead authorized because the
   surface grew). Commit: pending close-out.
-- [ ] T3 — the surface sentences: S8, S12. Route: gentle-ai-worker.
+- [x] T3 — the surface sentences: S8, S12. Route: gentle-ai-worker.
   Files: `AGENTS.md`, `README.md`, `scripts/cli.mjs` header, `Makefile` header. Commit: pending close-out.
 - [ ] T4 — THE LIVE PROOF (the gate), both modes, in the order of S13. Route: gentle-ai-worker (it must
   make and revert the deliberate product edits). No commit of its own: the evidence is the verdict and
@@ -441,3 +441,103 @@ because that suite reads the ids from the module instead of pinning a literal li
 `./bin/testenv citation --certificate /tmp/nope.json` exit 1 with `REFUSED 1. … does not exist or cannot
 be read …` then `citation: REFUSED - …`; `./bin/testenv citation --help` exit 0.
 The verifier's scratch directory `/tmp/t2verify.tECqwE` was removed.
+
+L10 — T3 closed (`the surface sentences`), one work unit, NOT committed. S8 by amendment, S12 by
+deletion: the sentences that said three verbs are gone rather than qualified.
+WHAT THE STALE SENTENCES WERE, measured BEFORE the edit — `grep -rn 'three verbs\|Three verbs\|no
+certificate' AGENTS.md README.md Makefile scripts/cli.mjs`, exit 0, five lines:
+  AGENTS.md:5   "There is no certificate ladder, no gate and no feature validation here; the history"
+  AGENTS.md:23  "- **Three verbs, and only three.** … holds `up`, `scenario` and …"
+  README.md:17  "There is **no certificate ladder, no gate and no feature validation** here. …"
+  Makefile:1    "# testenv — the recipes behind the three verbs."
+  Makefile:8    "# and there is no `help` target: the three verbs ARE the surface, …"
+The FIFTH place the assignment named was not in that grep and was still wrong: `scripts/cli.mjs`'s
+docblock enumerated the command list as `up`, `scenario`, `certify`, `down` — FOUR names, with
+`citation` missing — while its `COMMANDS` table held five, and its `@description` line said "…certify
+what it tested, take it down", also without the citation. A reader checking the header against the
+table found a header that had already drifted from the file it describes.
+WHAT REPLACED THEM, in each file's own voice: AGENTS.md now says FIVE verbs and states why the number
+is not free (a new verb is a decision about what this repository is, and each of the five answers a
+question the other four cannot — the five clauses are written out); the "no certificate ladder" claim
+became "no ladder and no feature validation, ONE record per feature binding two component tree
+identities to one bring-up and one scenario, and a check deciding whether it may still be cited", with
+the ladder named as archived; "Evidence of a run" keeps `artifacts/` as gitignored output and adds
+that the RECORD lives in the PAIR under `evidence/<feature>/` as `certificate.json` (machine) plus
+`certificate.txt` (human), WITH S6's limit quoted as the ceiling this document must not exceed (own
+suites, contracts, a browser flow, a real vendor: none proven); the topology gained ONE sentence —
+a checkout that does not sit beside the pair (a linked worktree) is named by `TESTENV_PACK` with an
+absolute pair directory, because the `pairs/` and `../pairs/` rules can only answer for a layout that
+has them. Makefile header: five verbs with the same list as the CLI index, and the sentence that
+`certify` is the ONLY one of the five that orchestrates others (`plan`, `stamps`, `record`, plus `up`
+and `scenario` through `$(MAKE)`) because a certification is a SEQUENCE, the other four being one step
+each — NO recipe touched. README: the verb block and the "deliberately is NOT" paragraph corrected,
+plus one sentence each for the record and the citation in a new `## The record` section.
+THE ONE-LINE FIX L7 RECORDED AS OPEN is closed: `certify --help`'s first guarantee said `diffHash`
+was "(the tracked diff against HEAD)" and now says it is a stable 16-hex prefix of the sha256 of the
+tracked diff against HEAD, written `sha256:<16 hex>` — the same string the image carries as its
+`testenv.stamp.diff` label. The form was READ OUT of the program, not assumed:
+`scripts/repositories.mjs:210/228` build `sha256:${digest.slice(0,16)}`, and `scripts/certify.mjs:136`
+names the label `testenv.stamp.diff`. S1 and the page now state one fact in one shape.
+ONE SENTENCE THE ASSIGNMENT DID NOT NAME, corrected because it had just become false: AGENTS.md's
+"Memory of why things are the way they are" said the `odd/` records and evidence certificates are
+"in the archive, not here" — while this feature's record is `odd/tasks/certify-working-tree.md` HERE
+and its certificates are the pair's `evidence/`. It now says the PREVIOUS history's records are in the
+archive, that `odd/tasks/` is what this repository carries and the pair's `evidence/` is what a
+certified feature leaves, and keeps the rule it existed for (do not re-import the machinery). Reading
+it against the tree is how it was found; nothing else in the four files contradicted the program.
+OBSERVED PROOF, in the order taken. `TESTENV_PACK=/home/urgosxd/Desktop/ofk/pairs/llmwiki-agentdoc`
+selects the pair from this worktree (S10).
+  * `./bin/testenv --help` → exit 0, first line ONE sentence naming all five verbs, and five verb
+    lines in order: up, scenario, certify, citation, down.
+  * `./bin/testenv certify --help` → exit 0, first guarantee states the 16-hex prefix and the
+    `testenv.stamp.diff` label, and every other guarantee and every `does NOT guarantee` line is
+    unchanged from the pre-edit page (read before and after, byte by byte outside the one string).
+  * `node --test scripts/certify.test.mjs` → 25 tests, 25 pass, 0 fail, exit 0; `node --test
+    scripts/citation.test.mjs` → 28 tests, 28 pass, 0 fail, exit 0. Both were ALSO run before the
+    edit at exactly those counts, so no pin moved: no test pinned any string this unit rewrote
+    (`grep -rn 'tracked diff against HEAD'` matched only `scripts/cli.mjs:134` and this document).
+  * `grep -rn 'three verbs\|Three verbs\|no certificate' AGENTS.md README.md Makefile scripts/cli.mjs`
+    → exit 1 with NO output, after five matching lines and the CLI's four-name enumeration before.
+  * `git status --short` shows exactly the five authorized paths and nothing else; no scratch path, no
+    cache, no recipe, no `COMMANDS` entry, no `FLAGS` entry, no `parse()` line changed.
+RISK, stated rather than mitigated: item 3 (these sentences are the contract a reader holds the
+program to, and a stale one is how a fifth verb becomes invisible) and item 6 (prose has no test, so
+the only defence is that every claim here was read off the program's own printed pages in this same
+unit). Counterweights taken: the help pages were captured BEFORE the edit and diffed after; the two
+suites that could pin cli.mjs's strings were run before and after at the same counts; and the
+records' own limit (S6) was copied into AGENTS.md rather than paraphrased upward.
+
+L11 — T3 round 2, after the independent verification returned ONE blocker and one durable test. Same
+work unit, still NOT committed.
+THE BLOCKER, stated as the verifier found it: `README.md`'s summary sentence stated the surface and
+OMITTED the citation check, then said "That is the whole surface" — while the file's own verb block
+two lines below lists `citation`. So the file contradicted itself, and the contradiction was
+invisible to the round-1 report because a grep cannot see a sentence that is merely incomplete.
+  BEFORE: "This repository is a **system-test environment**: it brings a two-repository stack up,
+  runs **ONE** scenario that proves the two products agree, writes down what those two proved
+  together, and takes the stack down. That is the whole surface."
+  AFTER:  "…writes down what those two proved together, decides whether that record may still be
+  cited, and takes the stack down — `up`, `scenario`, `certify`, `citation`, `down`. That is the
+  whole surface."
+Nothing else in the file moved.
+THE TEST THAT TURNS THIS CLASS OF DEFECT INTO SOMETHING A RUNNER CATCHES is now tracked as
+`scripts/surface-sentences.test.mjs`, copied VERBATIM from the verifier's handback (diffed against
+their copy in `/tmp/t3verify.QaSbaP/ws/scripts/`, identical, no import path needed adapting): three
+cases, read-only — (1) no tracked document says "three verbs"; (2) AGENTS.md's and README.md's
+surface sentence names EVERY verb, taken from `COMMANDS` instead of a hand-written list; (3) the
+Makefile header names the same verbs as the CLI table.
+  * RED, observed BEFORE the README fix: `node --test scripts/surface-sentences.test.mjs` → exit 1,
+    `# tests 3 / # pass 2 / # fail 1`, the failing case being "S8/S12: AGENTS.md and README.md name
+    EVERY verb in the sentence that states the surface", error `README.md's surface sentence does not
+    name 'certify'`. NOTE, because it corrects the expected line rather than repeating it: the
+    sentence omitted TWO verbs, and the assertion reports the FIRST missing one in `COMMANDS` order,
+    which is `certify`; `citation` is what it would have reported next. The defect the verifier named
+    is real either way, and the one fix covers both.
+  * GREEN, after it: exit 0, `# tests 3 / # pass 3 / # fail 0`, all three cases.
+L10's "prose has no test, so the only defence is …" was TRUE when written and is now FALSE: this
+class has a test, and the count of surfaces it pins is three, not one. That is why this entry exists
+beside L10 rather than editing it.
+What this unit did NOT do: no behaviour change, no `Makefile` recipe, no `COMMANDS`/`FLAGS`/`parse()`
+line, no pair, no product checkout, no commit. `node --test scripts/certify.test.mjs` → 25/25 and
+`node --test scripts/citation.test.mjs` → 28/28 unchanged; `./bin/testenv --help` exit 0 with the one
+sentence and the five verbs.

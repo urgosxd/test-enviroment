@@ -1,15 +1,15 @@
 #!/usr/bin/env node
 /**
  * @file scripts/cli.mjs
- * @description THE VERBS: bring the stack up, run the one scenario, certify what it tested, take it down.
+ * @description THE VERBS: bring the stack up, run the one scenario, certify what it tested, cite the record, take it down.
  *
  * ## What this file is
  *
  * The validated front-end a human types as `./bin/testenv`. It owns the command list below — `up`,
- * `scenario`, `certify`, `down` — and each of them dispatches to the make target of the same name,
- * with the same environment, propagating its stdout, stderr and exit code. The RECIPES live in the
- * `Makefile` (one place, one compose entry point); this file validates the input BEFORE a child
- * process exists, so a typo is exit 2 with nothing started rather than a half-built stack.
+ * `scenario`, `certify`, `citation`, `down` — and each of them dispatches to the make target of the
+ * same name, with the same environment, propagating its stdout, stderr and exit code. The RECIPES
+ * live in the `Makefile` (one place, one compose entry point); this file validates the input BEFORE a
+ * child process exists, so a typo is exit 2 with nothing started rather than a half-built stack.
  *
  * The COUNT is deliberately not written here: a sentence that says how many verbs there are is a
  * sentence that goes stale the day one is added, and it goes stale in the one place a reader trusts.
@@ -18,11 +18,13 @@
  * ## What this file deliberately is NOT
  *
  * No ladder, no gate, no feature validation and no policy: this repository does ONE thing — bring the
- * stack up, run one multi-repository scenario, WRITE DOWN what those two proved together, and take it
- * down. `certify` records a measurement; it decides nothing about whether a change may merge, and its
- * own page says so in words a reader cannot mistake. A verb that is not in the list is not "not yet
- * implemented", it is refused, because a surface that keeps a stray verb alive is a surface a reader
- * has to check against the recipe list to learn what is real.
+ * stack up, run one multi-repository scenario, WRITE DOWN what those two proved together, DECIDE
+ * whether that record may still be cited, and take it down. `certify` records a measurement; it
+ * decides nothing about whether a change may merge, and `citation` decides only whether a record may
+ * be cited TODAY — neither of them judges the change, and each one's page says so in words a reader
+ * cannot mistake. A verb that is not in the list is not "not yet implemented", it is refused,
+ * because a surface that keeps a stray verb alive is a surface a reader has to check against the
+ * recipe list to learn what is real.
  *
  * ## RUN_ID
  *
@@ -134,7 +136,7 @@ export const COMMANDS = Object.freeze([
     // child process exists (`--feature bad/name` and friends), and those are the exit 2s.
     summary: "Certify what the lane tested: both tree identities, the image stamps, and a record of the scenario's verdict",
     guarantees: [
-      "the SUBJECT is a TREE, not a commit: each component is recorded as `head`, `branch` (or `detached`), `dirty`, `diffHash` (the tracked diff against HEAD) and the untracked count, so two DIFFERENT uncommitted states are distinguishable — which is the two-agent case",
+      "the SUBJECT is a TREE, not a commit: each component is recorded as `head`, `branch` (or `detached`), `dirty`, `diffHash` and the untracked count, where `diffHash` is a stable 16-hex prefix of the sha256 of the tracked diff against HEAD, written `sha256:<16 hex>` — the same string the image carries as its `testenv.stamp.diff` label, so the record and the stamp say one thing and neither carries a full-length sha256 — and two components are two identities, so two DIFFERENT uncommitted states are distinguishable — which is the two-agent case",
       "the images this run built must carry the `(head, diffHash)` stamp of the tree each was built from, and `certify` READS those labels and REFUSES (exit 1, naming the component and both hashes) when one does not match: `cannot prove this image came from these bytes`",
       "TWO MODES, and the record says which: clean trees give `mode: committed`, `publishable: true`; `--working-tree` gives `mode: working-tree`, `publishable: false`, `LOCAL-ONLY`, with the reason stated in the record — it describes bytes nobody else can reproduce, because they are not committed",
       "a DIRTY tree without `--working-tree` is a VERDICT, not misuse: the verb stops (exit 1) and names the dirty component, its head, its diff hash and the flag that would describe those bytes honestly — naming an uncommitted tree as if it were a commit is the failure this verb exists to prevent, so it refuses to label it rather than labelling it wrong",

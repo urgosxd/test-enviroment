@@ -8,9 +8,11 @@
 > the cases import (`scenarios/lib/lane.mjs`).
 
 This repository holds **only the system-test environment**, and it does exactly one thing:
-`./bin/testenv up`, `./bin/testenv scenario`, `./bin/testenv down`. One multi-repository scenario,
-nothing else. There is no certificate ladder, no gate and no feature validation here; the history
-that carried them is preserved at `/home/urgosxd/Desktop/ofk/_archive-pre-reset/core`.
+`./bin/testenv up`, `./bin/testenv scenario`, `./bin/testenv certify`, `./bin/testenv citation` and
+`./bin/testenv down`. One multi-repository scenario, nothing else. There is no ladder and no feature
+validation here: what exists is ONE record per feature, binding two component tree identities to one
+bring-up and one scenario, and a check that decides whether that record may still be cited. The
+ladder that used to be here is preserved at `/home/urgosxd/Desktop/ofk/_archive-pre-reset/core`.
 
 ## The topology
 
@@ -32,15 +34,24 @@ The two product repositories are **read-only inputs** named by the pair's manife
 Never write into them, never check them out, never move their HEAD: the backend is pinned at
 `d5173379` detached and stays there.
 
+When a checkout does not sit beside the pair — a linked worktree, for instance — the pair is named
+by the selector `TESTENV_PACK` with an absolute pair directory, because the `pairs/` and `../pairs/`
+rules can only answer for a layout that has them.
+
 ## Hard rules
 
 - **Authoring happens in the PAIR, never here.** A new case is a file under the pair's `scenarios/`,
   and the contract for writing one is the pair's `AGENTS.md`. What stays here is the lane library
   (`scenarios/lib/lane.mjs`) — machinery, imported by the cases through `TESTENV_LANE` — plus the
   derivation and the CLI. Adding a case to this tree would be adding one to a frozen repository.
-- **Three verbs, and only three.** `scripts/cli.mjs`'s command table holds `up`, `scenario` and
-  `down`; the `Makefile` holds exactly the recipes they call. A new verb is a decision about what
-  this repository is, not a convenience — do not add one to serve a single investigation.
+- **Five verbs, and only five.** `scripts/cli.mjs`'s command table holds `up`, `scenario`,
+  `certify`, `citation` and `down`; the `Makefile` holds exactly the recipes they call. The number is
+  not free: a new verb is a decision about what this repository is, not a convenience, and each of
+  the five exists to answer a question the other four cannot — `up` (is the stack healthy, and is
+  the Stack seeded), `scenario` (do the two products agree on the one flow — the cases live in the
+  PAIR and are discovered there), `certify` (which bytes of which two components did that, and can an
+  image prove it came from them), `citation` (may that record be cited TODAY), `down` (stop without
+  destroying a schema). Do not add a sixth to serve a single investigation.
 - **`./bin/testenv` is the only entry point** for those verbs. Do not teach a human to type `make`;
   the Makefile is the mechanism behind the CLI and has no help surface of its own.
 - **Every docker command goes through `scripts/compose.sh`.** The pair's includes declare their
@@ -65,9 +76,18 @@ writes the runner's own JUnit report to `artifacts/<run>/<UTC stamp>/scenario-<l
 DERIVED project name, not the `--run-id` value as typed (`--run-id freeze` derives `testenv-freeze-48`).
 Both are gitignored output.
 
+The RECORD is not part of that output and does not live in this repository: it lives in the PAIR,
+under `evidence/<feature>/`, because the pair owns its records. It is a pair of files —
+`certificate.json`, which the machine reads, and `certificate.txt`, which the human reads — and its
+`notCovered` list carries the limit this document must not exceed: the record proves that THESE
+bytes of two components brought the stack up and passed the one scenario, and it does NOT prove the
+components' own suites, their contracts, a browser flow or anything about a real vendor.
+
 ## Memory of why things are the way they are
 
 The measurement that justified a rule used to live beside the rule, in `odd/` records and evidence
-certificates. Those are in the archive, not here. When a rule in this repository looks arbitrary, the
-archive at `/home/urgosxd/Desktop/ofk/_archive-pre-reset` is where the measurement is; do not
-re-import the machinery to get it back.
+certificates, and the PREVIOUS history's records are in the archive, not here. What this repository
+carries of its own is `odd/tasks/` — the record of a feature being built — while what a feature
+CERTIFIED lives in the pair's `evidence/`, not beside the rule it measured. When a rule in this
+repository looks arbitrary, the archive at `/home/urgosxd/Desktop/ofk/_archive-pre-reset` is where the
+old measurement is; do not re-import the machinery to get it back.

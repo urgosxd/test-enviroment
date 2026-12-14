@@ -1,12 +1,18 @@
-# testenv — the recipes behind the three verbs.
+# testenv — the recipes behind the five verbs.
 #
 #   ./bin/testenv up          bring the stack up and seed its Stack
 #   ./bin/testenv scenario    run the one multi-repository case against it
+#   ./bin/testenv certify     write down what those two proved together, and what they did not
+#   ./bin/testenv citation    decide whether that record may be cited today, and why not if it may not
 #   ./bin/testenv down        stop and remove the containers and the network, keeping volumes
 #
 # `./bin/testenv` is the ONLY entry point a human types. These recipes are the mechanism behind it,
-# and there is no `help` target: the three verbs ARE the surface, and `./bin/testenv help` is the
+# and there is no `help` target: the five verbs ARE the surface, and `./bin/testenv help` is the
 # page that describes them.
+#
+# `certify` is the ONLY one of the five that orchestrates others — the phases `plan`, `stamps` and
+# `record`, plus the `up` and `scenario` recipes reached through `$(MAKE)` — because a certification
+# is a SEQUENCE, and the order is part of the proof; the other four are one step each.
 #
 # ## The invariant
 #
