@@ -13,9 +13,18 @@
  *
  * So the SUBJECT is a TREE IDENTITY, not a commit (`scripts/repositories.mjs`'s `treeIdentity`): the
  * head sha, the branch (or `detached`), whether the tree is dirty, a stable hash of the tracked diff
- * against HEAD, and the untracked count. A committed tree and an uncommitted one are both
- * describable, and two DIFFERENT uncommitted states are distinguishable — which is exactly what the
- * two-agent case needs.
+ * against HEAD, the untracked count and a DIGEST of those untracked paths' contents. A committed tree
+ * and an uncommitted one are both describable, and two DIFFERENT uncommitted states are
+ * distinguishable — which is exactly what the two-agent case needs.
+ *
+ * ## THREE trees, not two
+ *
+ * The subject is THREE trees: `backend`, `frontend` and the PAIR. The case file lives in the pair
+ * and the case is what this certificate ASSERTS, so the pair is part of what is being certified, and
+ * its identity is recorded exactly like a component's. Two consequences are stated where a reader
+ * will meet them: the pair's own `evidence/` directory is EXCLUDED from the pair's identity (this
+ * very program writes it, so counting those bytes would let record #2 invalidate record #1), and
+ * `citation` compares the pair in BOTH modes while component drift stays LOCAL-ONLY-only.
  *
  * ## Three phases, and NOTHING shared between them
  *
@@ -72,7 +81,8 @@
  * Not a gate, not a ladder, and not a closing authority. It does not decide whether a change may
  * merge, it does not run the components' suites, and it does not talk to anything but the local
  * clones and the local Docker daemon. It measures ONE thing and writes it down: these bytes of these
- * two components brought this stack up and the one scenario exited with this code. Everything it does
+ * THREE trees — backend, frontend and the pair — brought this stack up and the one scenario exited
+ * with this code. Everything it does
  * not prove is listed in `notCovered`, with stable ids, so a green cannot be read as more than it is.
  *
  * ## Inputs
@@ -109,7 +119,7 @@ import { fileURLToPath } from "node:url";
 
 import { profile } from "./run-profile.mjs";
 import { resolvePairRoot, withoutInheritedGitContext } from "./pack.mjs";
-import { gitText, resolve, treeIdentity } from "./repositories.mjs";
+import { CLEAN_UNTRACKED_DIGEST, gitText, resolve, treeIdentity } from "./repositories.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -123,7 +133,38 @@ export const LOCAL_ONLY_REASON = "it describes bytes nobody else can reproduce, 
 export const PUBLISHABLE_REASON = "both component trees are clean at the recorded HEADs, so two commit SHAs name these exact bytes";
 
 /** The record format's id. A reader that does not know it is reading a format it was never promised. */
-export const SCHEMA = "testenv/certificate/v1";
+export const SCHEMA = "testenv/certificate/v2";
+
+/**
+ * The id a record carried BEFORE the subject gained a third tree.
+ *
+ * Spelled here so `citation` can refuse a v1 record with a sentence about the CHANGE instead of a
+ * generic "another schema" refusal: a v1 record is not a stranger, it is this record's own previous
+ * shape, and comparing it against three trees would be silently inventing a pair identity it never
+ * carried.
+ */
+export const SCHEMA_V1 = "testenv/certificate/v1";
+
+/**
+ * THE PAIR IS THE THIRD TREE, and its name in a record.
+ *
+ * The case lives in the pair and the case is what this record ASSERTS, so the pair is part of the
+ * subject. It is recorded exactly like a component — same fields, same resolver — because a reader
+ * comparing three trees should not have to learn a second shape for the third one.
+ */
+export const PAIR_NAME = "pair";
+
+/**
+ * WHAT THE PAIR'S IDENTITY MUST IGNORE: this toolbox's own record output.
+ *
+ * `certify` writes `evidence/<feature>/` INTO the pair. If those bytes counted, writing record #2
+ * would move the pair's identity and therefore invalidate record #1 — every feature would poison the
+ * next one, and a feature could never be re-certified against an unchanged tree. So the directory is
+ * excluded from the pair's untracked listing, from its tracked diff and from its changed paths, and
+ * the exclusion is stated in the record's own prose because a reader will ask why the identity
+ * ignores a directory they can see.
+ */
+export const PAIR_EXCLUDED_PATHS = Object.freeze(["evidence"]);
 
 /** The two modes. There is no third, and "committed" is not a claim about the pair's own repository. */
 export const MODE_COMMITTED = "committed";
@@ -161,12 +202,20 @@ export const NOT_COVERED = Object.freeze([
     text: "anything about a real vendor — the provider is the pair's own stub, so no real API, key, quota or model was exercised",
   },
   {
-    // A LIMIT, STATED AND NOT EXCUSED: the identity binds the presence and the COUNT of untracked
-    // paths, not their bytes. Editing a file that is ALREADY untracked moves neither `diffHash` nor
-    // `untracked`, so a LOCAL-ONLY record of those bytes stays citable through that edit. S1 specifies
-    // the count, so this is the spec's own boundary written down where a reader of the record meets it.
+    // WHAT THE IDENTITY NOW BINDS, AND THE ONE THING IT STILL DOES NOT. `untrackedDigest` is a sha256
+    // over the sorted (path, git blob sha) pairs, so editing a file that is already untracked MOVES
+    // the identity and a record of those bytes stops being citable — the hole this id used to
+    // disclose in the opposite direction. What is still NOT bound is a file's MODE and its
+    // timestamps: git's blob hash is content only, so two trees differing only that way answer one
+    // identity, and a reader is told so rather than left to assume otherwise.
     id: "untracked-contents",
-    text: "the CONTENTS of untracked paths — this identity binds their presence and their count, so editing a file that is already untracked moves neither the tracked diff nor the count, and a LOCAL-ONLY record of these bytes stays citable through it",
+    text: "the CONTENT of an untracked path is bound by `untrackedDigest` (a sha256 over the sorted path and git-blob-sha pairs), so editing a file that is already untracked moves the identity — what it does NOT bind is a file's MODE and its timestamps, so two trees that differ only that way answer one identity",
+  },
+  {
+    // THE CONSEQUENCE OF THE SUBJECT GAINING A THIRD TREE, stated plainly: three trees were measured,
+    // and the products' own suites were not among them.
+    id: "three-trees",
+    text: "this certificate describes THREE trees — backend, frontend and pair — and says nothing about what the products' own suites would have said",
   },
 ]);
 
@@ -259,7 +308,11 @@ export function checkFeature(raw) {
  */
 export function decideMode(identities, options = {}) {
   const workingTree = options.workingTree === true;
-  const uncommitted = identities.filter((identity) => identity.dirty === true || identity.untracked > 0);
+  // UNCOMMITTED IS `dirty`, OR ANY UNTRACKED BYTES. The decision reads the DIGEST, not only the
+  // count: a count can stay at 1 forever while the file behind it is edited, and a decision that
+  // read the count would let those new bytes be certified as committed. The count is still what the
+  // sentence shows, because it is the number a human can check with `git status`.
+  const uncommitted = identities.filter((identity) => identity.dirty === true || hasUntrackedBytes(identity));
 
   if (uncommitted.length > 0 && !workingTree) {
     const named = uncommitted
@@ -282,6 +335,20 @@ export function decideMode(identities, options = {}) {
     localOnly,
     publishable: !localOnly,
   };
+}
+
+/**
+ * Are there untracked BYTES here? The digest answers, and the count is the fallback for a caller that
+ * did not resolve one (a hand-built identity in a case, never a real tree).
+ *
+ * A digest that is present and is NOT the clean constant means the set is non-empty: that is what
+ * makes this a question about which bytes rather than about how many paths.
+ */
+function hasUntrackedBytes(identity) {
+  if (typeof identity?.untrackedDigest === "string" && identity.untrackedDigest !== "") {
+    return identity.untrackedDigest !== CLEAN_UNTRACKED_DIGEST;
+  }
+  return Number(identity?.untracked ?? 0) > 0;
 }
 
 // ---------------------------------------------------------------------------------------
@@ -372,11 +439,11 @@ export function scenarioOf(exitCode, artifact) {
  * subject (feature, mode, identities, tool). That is what `plan` compares an existing record against,
  * which is why a displacement is refused BEFORE seventeen minutes of stack building rather than after.
  *
- * @param {{feature: string, decision: object, identities: object[], tool: object,
+ * @param {{feature: string, decision: object, identities: object[], pair: object, tool: object,
  *          images: object[], scenario: object|null, generatedAt: string|null}} input
  * @returns {{record: object, json: string, text: string}}
  */
-export function composeRecord({ feature, decision, identities, tool, images, scenario, generatedAt }) {
+export function composeRecord({ feature, decision, identities, pair, tool, images, scenario, generatedAt }) {
   const localOnly = decision.mode === MODE_WORKING_TREE;
   const verdict = scenario !== null && scenario.exit === 0 ? "CERTIFIED" : "NOT CERTIFIED";
 
@@ -395,6 +462,10 @@ export function composeRecord({ feature, decision, identities, tool, images, sce
     },
     tool,
     components: identities,
+    // THE THIRD TREE, in its own field rather than inside `components`: `components` is the pair of
+    // trees whose drift check is LOCAL-ONLY-only, and the pair is compared in BOTH modes because it
+    // is where the ASSERTION lives. One array holding both would make one rule impossible to state.
+    pair,
     images,
     scenario,
     verdict,
@@ -414,6 +485,9 @@ function recordText(record) {
   lines.push(`publishable: ${record.publishable.value} — ${record.publishable.reason}`);
   lines.push(`tool: ${record.tool.commit} on ${record.tool.branch} — this core's own HEAD when the record was written`);
   lines.push("");
+  lines.push(
+    `subject: THREE trees — ${record.components.map((identity) => identity.name).join(", ")} and ${record.pair.name} — because the case lives in the pair and the case is what this record ASSERTS`,
+  );
   lines.push("components (the subject of this certificate is a TREE, not a commit):");
   for (const identity of record.components) {
     lines.push(
@@ -421,7 +495,21 @@ function recordText(record) {
         `changed=${identity.changed}  untracked=${identity.untracked}  diffHash=${identity.diffHash}`,
     );
     lines.push(`    path: ${identity.path}`);
+    lines.push(`    untrackedDigest: ${identity.untrackedDigest} (the untracked paths and their CONTENTS, not only their count)`);
   }
+  lines.push("");
+  lines.push(
+    `pair (the THIRD tree — recorded like a component, and compared by citation in BOTH modes, because the pair is where the ASSERTION lives):`,
+  );
+  lines.push(
+    `  ${record.pair.name}  head=${record.pair.head}  branch=${record.pair.branch}  dirty=${record.pair.dirty ? "yes" : "no"}  ` +
+      `changed=${record.pair.changed}  untracked=${record.pair.untracked}  diffHash=${record.pair.diffHash}`,
+  );
+  lines.push(`    path: ${record.pair.path}`);
+  lines.push(`    untrackedDigest: ${record.pair.untrackedDigest}`);
+  lines.push(
+    `    EXCLUDED from this identity: ${PAIR_EXCLUDED_PATHS.map((excluded) => `${excluded}/`).join(", ")} — this tool writes this very record there, so if those bytes counted, writing record #2 would invalidate record #1 and every feature would poison the next`,
+  );
   lines.push("");
   lines.push("images (the label each built image carries, compared with that identity in the same phase):");
   if (record.images.length === 0) lines.push("  (none verified yet)");
@@ -555,6 +643,18 @@ function pairDirectoryNow() {
   return path.resolve(ROOT, resolvePairRoot());
 }
 
+/**
+ * THE PAIR'S IDENTITY, resolved the way a component's is — through `treeIdentity`, one owner — with
+ * one difference stated in {@link PAIR_EXCLUDED_PATHS}: this tool's own `evidence/` output is left
+ * out, because counting it would make every record invalidate the previous one.
+ *
+ * Exported because `citation` must compare exactly this identity: a second resolver with a
+ * different exclusion would be a second answer to "which pair bytes are the subject".
+ */
+export function pairIdentityNow() {
+  return withoutInheritedGitContext(() => treeIdentity(PAIR_NAME, pairDirectoryNow(), { excludePaths: PAIR_EXCLUDED_PATHS }));
+}
+
 /** `docker compose config --format json` through the ONE compose door, or a refusal naming it. */
 function composeModel() {
   const door = path.join(ROOT, "scripts", "compose.sh");
@@ -651,8 +751,9 @@ function planPhase({ argv, context, out }) {
   const feature = checkFeature(context.env.CERTIFY_FEATURE);
   const identities = context.identities();
   const decision = decideMode(identities, { workingTree: context.workingTree });
+  const pair = context.pairIdentity();
   const tool = context.tool();
-  const candidate = composeRecord({ feature, decision, identities, tool, images: [], scenario: null, generatedAt: null });
+  const candidate = composeRecord({ feature, decision, identities, pair, tool, images: [], scenario: null, generatedAt: null });
 
   const located = `evidence/${feature}/certificate.json`;
   const directory = path.join(context.pairDirectory(), "evidence", feature);
@@ -673,6 +774,10 @@ function planPhase({ argv, context, out }) {
   }
   lines.push(`  mode ${decision.mode}${decision.localOnly ? " (LOCAL-ONLY)" : ""}`);
   lines.push(`  publishable: ${decision.publishable} — ${decision.publishable ? PUBLISHABLE_REASON : LOCAL_ONLY_REASON}`);
+  lines.push(
+    `  ${pair.name}  path=${pair.path}  head=${pair.head}  branch=${pair.branch}  dirty=${pair.dirty ? "yes" : "no"}  ` +
+      `changed=${pair.changed}  untracked=${pair.untracked}  diffHash=${pair.diffHash} (the THIRD tree; ${PAIR_EXCLUDED_PATHS.join(", ")}/ excluded because this tool writes it)`,
+  );
   lines.push(`  evidence: ${located} (${existsSync(directory) ? "this feature already has a directory" : "nothing exists there yet"})`);
   lines.push("  next: up, then stamps, then the scenario, then record — each phase re-derives this identity");
   out.write(`${lines.join("\n")}\n`);
@@ -715,6 +820,7 @@ function recordPhase({ argv, context, out, err }) {
   // Each phase re-derives and re-verifies: a tree or an image that moved between two phases is caught
   // HERE, instead of being measured once and trusted for the rest of the run.
   const decision = decideMode(identities, { workingTree: context.workingTree });
+  const pair = context.pairIdentity();
 
   const entries = context.stamps();
   const problems = compareStamps(identities, entries);
@@ -735,6 +841,7 @@ function recordPhase({ argv, context, out, err }) {
     feature,
     decision,
     identities,
+    pair,
     tool: context.tool(),
     images: entries.filter((entry) => identities.some((identity) => identity.name === entry.component)),
     scenario: scenarioOf(exitCode, artifact),
@@ -768,8 +875,9 @@ function recordPhase({ argv, context, out, err }) {
  * The entry point. A refusal is a line on stderr and its own exit code; a crash is a crash.
  *
  * @param {string[]} argv `plan` | `stamps` | `record --scenario-exit <n>`
- * @param {{out?: object, err?: object, env?: object, identities?: Function, stamps?: Function,
- *          tool?: Function, artifact?: Function, pairRoot?: Function, now?: Function}} [io] every
+ * @param {{out?: object, err?: object, env?: object, identities?: Function, pairIdentity?: Function,
+ *          stamps?: Function, tool?: Function, artifact?: Function, pairRoot?: Function,
+ *          now?: Function}} [io] every
  *   reader is injectable, which is what lets the unit cases prove the refusals without Docker, the
  *   network or a writable product checkout
  * @returns {number} 0 green, 1 measured and refused, 2 misuse with nothing started
@@ -785,6 +893,7 @@ export function main(argv, io = {}) {
     replace: env.CERTIFY_REPLACE === "1",
     now: io.now ?? (() => new Date().toISOString()),
     identities: io.identities ?? identitiesNow,
+    pairIdentity: io.pairIdentity ?? pairIdentityNow,
     stamps: io.stamps ?? stampsFromImages,
     tool: io.tool ?? toolNow,
     pairDirectory: io.pairRoot ?? pairDirectoryNow,

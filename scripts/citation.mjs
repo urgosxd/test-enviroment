@@ -14,44 +14,50 @@
  * whole block is readable evidence and the last line is the verdict alone:
  *
  *   1. the file exists, is readable, and is a record THIS repository can read — a JSON document whose
- *      schema id is the one `certify` writes (imported, never re-spelled). Naming a record's
- *      `certificate.txt` reads ITS bytes for the hash check but takes the FACTS from the
- *      `certificate.json` beside it, and refuses when there is no sibling: a record is a PAIR, and
- *      citing half of one is not citing a record.
- *   2. `--sha256`, when given, equals the sha256 of the bytes of the file the human NAMED; the refusal
- *      prints BOTH values. When it is not given, the file's sha256 is printed as a PASS line, so the
- *      act is still reproducible by whoever reads the report.
+ *      schema id is the one `certify` writes (imported, never re-spelled). A record carrying the
+ *      PREVIOUS id is not a stranger: it is refused with ONE sentence saying what changed (the
+ *      subject gained a third tree) and what to do (re-certify), rather than silently compared
+ *      against three trees. Naming a record's `certificate.txt` reads ITS bytes for the hash check
+ *      but takes the FACTS from the `certificate.json` beside it, and refuses when there is no
+ *      sibling: a record is a PAIR, and citing half of one is not citing a record.
+ *   2. `--sha256`, when given, equals the sha256 of the bytes of the file the human NAMED. The
+ *      `sha256:` prefix is OPTIONAL and is normalised before the comparison, so a bare 64-hex value
+ *      is the same claim as the prefixed one; a real mismatch prints the two values so they cannot
+ *      be read as the same string. When it is not given, the file's sha256 is printed as a PASS line,
+ *      so the act is still reproducible by whoever reads the report.
  *   3. the verdict is `CERTIFIED`.
- *   4. the record's `tool.commit` is an ANCESTOR of this core repository's HEAD
- *      (`git merge-base --is-ancestor`, against this checkout). A record made by other machinery is
- *      not invalid, it is unmotivated here: what that machinery measured cannot be re-derived from
- *      today's code, so machinery moved and the citation does not survive it.
+ *   4. the record's `tool.commit` EQUALS this core repository's HEAD. EQUALS, not "is an ancestor":
+ *      under an ancestor rule a later commit that REWRITES what the machinery does leaves every
+ *      earlier record citable, and a certificate would then outlive the code that produced it — the
+ *      failure this repository was shut down once for. So the comparison is one equality and one
+ *      refusal naming both shas.
  *   5. a record marked `LOCAL-ONLY` is citable ONLY when the human passed `--local-only` in this SAME
  *      act. The refusal names the record's own reason sentence and says whose flag this is: the CLAIM
  *      is the human's to make, this program never adds the flag, and the record that it was made is
  *      the tool's. That split is the whole point — a gate that adds the flag for you has agreed with
  *      you, and this one never agrees.
- *   6. ONLY for a `LOCAL-ONLY` record, and only after check 5 passed: both components' CURRENT tree
- *      identities are re-resolved and compared with the ones recorded, and any difference is a
- *      refusal naming the component, the recorded value and the current value.
+ *   6. the recorded identities must still be the identities here: the PAIR's identity is compared in
+ *      BOTH modes, and both components' identities are compared as well when the record is
+ *      LOCAL-ONLY, and any difference is a refusal naming the tree, the recorded value and the
+ *      current value.
  *
- * ## Why check 6 compares the UNTRACKED COUNT, and not just `head` and `diffHash`
+ * ## Why check 6 compares the PAIR in both modes, and the components only for LOCAL-ONLY
  *
- * This is the one field a reader would leave out, and leaving it out produces a false CITABLE. An
+ * A component's commits are immutable and still exist wherever the working trees have gone since, so
+ * a publishable record of two commit SHAs is not invalidated by where those trees are now. The PAIR is
+ * different: it is where the ASSERTION lives — the case file the certificate is about — so a citation
+ * has to know the case has not moved, in either mode. That asymmetry is the reason the pair is
+ * compared twice where the components are compared once.
+ *
+ * ## Why check 6 compares the UNTRACKED DIGEST, and not just `head` and `diffHash`
+ *
+ * This was the one field a reader would leave out, and leaving it out produces a false CITABLE. An
  * untracked file that the build reads moves NO tracked diff: `git diff HEAD` is byte-identical, so
  * `head` and `diffHash` both stay equal while the bytes under test have changed. A comparison of those
  * two fields alone would therefore declare "the bytes have not moved" about bytes that moved — the
  * exact false green this feature exists to prevent, sitting inside the check meant to prevent it. So
- * `untracked` is part of the comparison, and a case where it is the ONLY difference pins it.
- *
- * ## The two modes are sensitive to DIFFERENT things, deliberately
- *
- * A `publishable` record (clean mode) is NOT invalidated by tree drift, and check 6 does not apply to
- * it: it names two commit SHAs, and those bytes still exist wherever the working trees have gone since.
- * Only a `LOCAL-ONLY` record describes bytes that exist in exactly one place — an uncommitted working
- * tree — so only it has to be compared with the trees as they are now. That asymmetry is the
- * difference between the two modes, and a reader will ask, so it is stated here and printed in the
- * block: check 6 says, in words, which of the two it is doing.
+ * `untracked` (the count, for a reader) and `untrackedDigest` (the paths and their CONTENTS) are part
+ * of the comparison, and a case where an already-untracked file is edited pins it.
  *
  * ## It never writes
  *
@@ -89,7 +95,6 @@
  *      value, `--certificate` absent when invoked directly
  */
 
-import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -99,7 +104,7 @@ import { fileURLToPath } from "node:url";
 // copy of the string here would be a second promise about one format, and the two would drift on the
 // day the format moved. The reason a LOCAL-ONLY record exists is imported for the same reason — the
 // refusal must name the record's OWN sentence, and this constant is where that sentence lives.
-import { LOCAL_ONLY_REASON, MODE_WORKING_TREE, SCHEMA } from "./certify.mjs";
+import { LOCAL_ONLY_REASON, MODE_WORKING_TREE, SCHEMA, SCHEMA_V1, pairIdentityNow } from "./certify.mjs";
 import { withoutInheritedGitContext } from "./pack.mjs";
 import { gitText, resolve, treeIdentity } from "./repositories.mjs";
 
@@ -153,6 +158,25 @@ function sha256(bytes) {
   return `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
 }
 
+/**
+ * A sha256 as a human may write it: `sha256:<hex>`, the BARE `<hex>`, and in EITHER case.
+ *
+ * The prefix is OPTIONAL and the hex is LOWERCASED before the comparison, because a sha256 is a hex
+ * value and its case does not change it: refusing `1BC38700…` as a mismatch against the same value in
+ * lowercase would be refusing a spelling, not a hash. Requiring the prefix once made the refusal
+ * contradict itself — `--sha256 <hex> does not match the bytes of <file>, whose sha256 is
+ * sha256:<hex>` printed one hash twice — so a value is read as one claim, normalised once, and only a
+ * real difference refuses.
+ *
+ * @param {string} value the value the human gave
+ * @returns {string} the same claim, written `sha256:<64 lowercase hex>`
+ */
+function normalizeSha256(value) {
+  const text = String(value).trim();
+  const hex = /^sha256:/i.test(text) ? text.slice("sha256:".length) : text;
+  return `sha256:${hex.toLowerCase()}`;
+}
+
 function firstLine(error) {
   return String(error?.message ?? error).split("\n")[0];
 }
@@ -162,11 +186,13 @@ function firstLine(error) {
 // ---------------------------------------------------------------------------------------
 
 /**
- * Is `commit` an ANCESTOR of this checkout's HEAD?
+ * Does `commit` EQUAL this checkout's HEAD?
  *
- * `git merge-base --is-ancestor <commit> HEAD` is the one question that distinguishes "a record made
- * by this machinery, or by a revision this machinery still contains" from "a record made by a program
- * this checkout no longer has" — and it answers with an exit status, not with a guess.
+ * ONE EQUALITY, and the reason is stated rather than assumed: under an ANCESTRY rule, a later commit
+ * that rewrites what the machinery does leaves every earlier record citable, so a certificate can
+ * outlive the code that produced it — which is the failure this repository was shut down once for.
+ * The comparison is therefore `commit === HEAD` and nothing cleverer (no "these paths changed"
+ * analysis, which would be an opinion about change instead of a fact about identity).
  *
  * A sha is required and a NON-sha is never passed to git: a record is a file this program did not
  * write in this process, so a value starting with `-` (`--output=/tmp/pwn`) must not become a git
@@ -175,17 +201,17 @@ function firstLine(error) {
  * call never read must not travel through the block looking like one it did.
  *
  * @param {string} commit the record's `tool.commit`
- * @param {{dir?: string, head?: string}} [options] injectable so the rule is proven on a scratch repo
- * @returns {{ancestor: boolean, head: string, detail: string}} `detail` is a sentence fragment that
- *   says WHICH state it is in — not a sha, not an ancestor, or a commit this checkout has never seen
+ * @param {{dir?: string}} [options] injectable so the rule is proven on a scratch repo
+ * @returns {{same: boolean, head: string, detail: string}} `detail` is a sentence fragment that says
+ *   WHICH state it is in — not a sha, not this HEAD, or the same sha
  */
-export function ancestryOf(commit, { dir = ROOT, head = "HEAD" } = {}) {
+export function machineryOf(commit, { dir = ROOT } = {}) {
   // THE GUARD COMES FIRST, and the order is the whole guard: after `git rev-parse` this would refuse a
   // value git had already been handed, which is the injection this check exists to prevent.
   if (typeof commit !== "string" || !/^[0-9a-f]{7,40}$/i.test(commit)) {
     const shownCommit = typeof commit === "string" ? commit : String(commit ?? "");
     return {
-      ancestor: false,
+      same: false,
       head: "(not read)",
       detail: `the record's tool.commit '${shownCommit}' is not a commit sha, so it cannot name the machinery that wrote it (git was not invoked: a value from a record never becomes a command-line argument)`,
     };
@@ -194,22 +220,14 @@ export function ancestryOf(commit, { dir = ROOT, head = "HEAD" } = {}) {
   return withoutInheritedGitContext(() => {
     let headSha;
     try {
-      headSha = gitText(dir, ["rev-parse", head]);
+      headSha = gitText(dir, ["rev-parse", "HEAD"]);
     } catch (error) {
-      return { ancestor: false, head: "(unread)", detail: `this checkout's HEAD cannot be read (${firstLine(error)})` };
+      return { same: false, head: "(unread)", detail: `this checkout's HEAD cannot be read (${firstLine(error)})` };
     }
-    const result = spawnSync("git", ["-C", dir, "merge-base", "--is-ancestor", commit, head], { encoding: "utf8" });
-    if (result.error !== undefined) {
-      return { ancestor: false, head: headSha, detail: `git could not be run (${result.error.message})` };
+    if (headSha.toLowerCase() === commit.toLowerCase()) {
+      return { same: true, head: headSha, detail: `it IS this checkout's HEAD` };
     }
-    if (result.status === 0) return { ancestor: true, head: headSha, detail: `${commit} is an ancestor of HEAD` };
-    if (result.status === 1) return { ancestor: false, head: headSha, detail: `${commit} is not an ancestor of HEAD` };
-    const because = (result.stderr ?? "").trim().split("\n").pop() || "no output";
-    return {
-      ancestor: false,
-      head: headSha,
-      detail: `git cannot resolve ${commit} in this checkout (merge-base --is-ancestor exited ${result.status}: ${because})`,
-    };
+    return { same: false, head: headSha, detail: `it is not this checkout's HEAD` };
   });
 }
 
@@ -227,21 +245,22 @@ function shown(value) {
 /**
  * Compare the RECORDED component identities with the CURRENT ones, and say every difference.
  *
- * THE COMPARISON INCLUDES `untracked`, AND THAT IS THE REASON THIS FUNCTION EXISTS IN THIS SHAPE.
- * Adding an untracked file that the build reads changes NO tracked diff: `git diff HEAD` stays
- * byte-identical, so `head` and `diffHash` are both unchanged and a comparison of those two fields
- * alone would answer "the bytes have not moved" about bytes that moved. `untracked` is therefore
- * compared as an equal citizen, and the suite pins the case where it is the only difference.
+ * THE COMPARISON INCLUDES `untracked` AND `untrackedDigest`, AND THAT IS THE REASON THIS FUNCTION
+ * EXISTS IN THIS SHAPE. Adding an untracked file that the build reads changes NO tracked diff: `git
+ * diff HEAD` stays byte-identical, so `head` and `diffHash` are both unchanged and a comparison of
+ * those two fields alone would answer "the bytes have not moved" about bytes that moved. `untracked`
+ * is the count a human can check, and `untrackedDigest` is the paths and their CONTENTS — which is
+ * what makes editing a file that is ALREADY untracked a difference this check can see.
  *
  * `head` and `diffHash` are compared too, of course: the first says which commit the bytes were laid
- * on, the second says what the uncommitted delta was. Together with `untracked` they are the whole of
- * what a tree identity claims.
+ * on, the second says what the uncommitted delta was. Together with the untracked pair they are the
+ * whole of what a tree identity claims.
  *
  * Component SETS are compared as well, in both directions: a record naming a component this manifest
  * no longer declares, or a manifest declaring one the record does not name, is a record that cannot be
  * checked against today's trees at all.
  *
- * @param {object[]} recorded the `components` of the record
+ * @param {object[]} recorded the `components` of the record (or a one-element array for the pair)
  * @param {object[]} current the identities resolved now
  * @returns {string[]} one sentence per difference; empty means the trees are the ones recorded
  */
@@ -262,7 +281,7 @@ export function compareIdentities(recorded, current) {
       problems.push(`${name}: the record names a component this manifest no longer declares (recorded head ${shown(was.head)})`);
       continue;
     }
-    for (const field of ["head", "diffHash", "untracked"]) {
+    for (const field of ["head", "diffHash", "untracked", "untrackedDigest"]) {
       if (was[field] !== is[field]) {
         problems.push(`${name}: ${field} was ${shown(was[field])} in the record and is now ${shown(is[field])}`);
       }
@@ -345,7 +364,6 @@ function identitiesNow() {
     return Object.entries(resolved.manifest.components).map(([name]) => treeIdentity(name, resolved.dirs[name]));
   });
 }
-
 // ---------------------------------------------------------------------------------------
 // Check 1 — the file, and the record it belongs to
 // ---------------------------------------------------------------------------------------
@@ -404,6 +422,16 @@ function loadRecord(named, readBytes) {
     throw refuse(1, `${factsFile} is JSON, but not a record object — a certificate record is one object this repository reads, and citing anything else would be citing a claim`);
   }
   if (record.schema !== SCHEMA) {
+    // A RECORD OF THE PREVIOUS SHAPE IS NOT A STRANGER. It is this format one version ago, and the
+    // difference is a fact the reader needs told, not a mystery: the subject gained a THIRD tree, so
+    // its components say nothing about the pair — comparing it against three trees would silently
+    // invent the identity it never carried. One sentence: what changed, and what to do.
+    if (record.schema === SCHEMA_V1) {
+      throw refuse(
+        1,
+        `${factsFile} carries schema '${SCHEMA_V1}', and a ${SCHEMA_V1} record describes TWO trees: this format's subject gained a THIRD tree (the pair, where the case and therefore the assertion live), so that record cannot be compared with three — re-certify the feature with this machinery to write a '${SCHEMA}' record`,
+      );
+    }
     throw refuse(
       1,
       `${factsFile} carries schema '${record.schema ?? "(none)"}', and a record this repository can read carries '${SCHEMA}' — another schema is a format nobody here was promised, so its facts cannot be read as these`,
@@ -425,7 +453,7 @@ function loadRecord(named, readBytes) {
  * check is skipped on the way: a record of a red run is refused for being that, not for a hash.
  *
  * @param {{certificate: string, sha256?: string, localOnly: boolean}} input
- * @param {{readBytes: Function, identities: Function, ancestry: Function}} io
+ * @param {{readBytes: Function, identities: Function, pairIdentity: Function, machinery: Function}} io
  * @param {string[]} [lines] the block being accumulated, OWNED BY THE CALLER so a refusal keeps the
  *   PASS lines of the checks that already ran: a refusal is a finding about how far the proof got, and
  *   a block that began at `REFUSED 5.` would hide that checks 1-4 passed
@@ -448,10 +476,18 @@ export function cite(input, io, lines = []) {
   const actual = sha256(loaded.bytes);
   if (input.sha256 === undefined) {
     pass(2, `no --sha256 was given, and the bytes of ${loaded.named} hash to ${actual} — pass that value to make this act reproducible`);
-  } else if (input.sha256 !== actual) {
-    throw refuse(2, `--sha256 ${input.sha256} does not match the bytes of ${loaded.named}, whose sha256 is ${actual} — the record those bytes are is not the record you hashed`);
   } else {
-    pass(2, `--sha256 ${input.sha256} matches the bytes of ${loaded.named}, so this is the record you meant`);
+    const given = normalizeSha256(input.sha256);
+    if (given !== actual) {
+      throw refuse(
+        2,
+        `--sha256 '${input.sha256}' does not match the bytes of ${loaded.named}: the value you gave reads as ${given} (the \`sha256:\` prefix is optional and the hex case is ignored), and the file's own hash is ${actual} — two different values, so the record you hashed is not this record`,
+      );
+    }
+    pass(
+      2,
+      `--sha256 '${input.sha256}' matches the bytes of ${loaded.named}${String(input.sha256) === actual ? "" : ` (read as ${given}: the \`sha256:\` prefix is optional and the hex case is ignored)`}, so this is the record you meant`,
+    );
   }
 
   // 3 — the verdict
@@ -463,16 +499,16 @@ export function cite(input, io, lines = []) {
   }
   pass(3, `the record's verdict is ${CERTIFIED}`);
 
-  // 4 — machinery that moved
+  // 4 — the machinery that produced the record must BE the machinery here
   const commit = record.tool?.commit;
-  const ancestry = io.ancestry(commit);
-  if (ancestry.ancestor !== true) {
+  const machinery = io.machinery(commit);
+  if (machinery.same !== true) {
     throw refuse(
       4,
-      `the record's tool.commit ${shown(commit)} is not an ancestor of this HEAD ${shown(ancestry.head)} (${ancestry.detail}): the machinery that produced this record is not the machinery at HEAD, so machinery moved and what it measured cannot be re-derived here`,
+      `the record was written by THIS machinery at ${shown(commit)}, and the machinery here is now a DIFFERENT sha, ${shown(machinery.head)} (${machinery.detail}): a record cannot outlive the code that produced it, so this one may not be cited here`,
     );
   }
-  pass(4, `the record's tool.commit ${commit} is an ancestor of this HEAD ${ancestry.head}, so the machinery that wrote it is the machinery here`);
+  pass(4, `the record's tool.commit ${commit} IS this HEAD, so the machinery that wrote it is the machinery here`);
 
   // 5 — a LOCAL-ONLY claim is the human's to make, in this same act
   const localOnly = record.localOnly?.value === true || record.mode === MODE_WORKING_TREE;
@@ -490,11 +526,35 @@ export function cite(input, io, lines = []) {
       : "the record is publishable, so no LOCAL-ONLY claim is needed or asked for",
   );
 
-  // 6 — for a LOCAL-ONLY record only: the bytes it describes must still be the bytes here
+  // 6 — the trees must still be the trees: the PAIR in BOTH modes, the components only for LOCAL-ONLY
+  let currentPair;
+  try {
+    currentPair = io.pairIdentity();
+  } catch (error) {
+    throw refuse(
+      6,
+      `the pair's current tree identity cannot be resolved (${firstLine(error)}), so the tree this record ASSERTS cannot be compared with the pair here`,
+    );
+  }
+  if (record.pair === null || typeof record.pair !== "object" || Array.isArray(record.pair)) {
+    throw refuse(
+      6,
+      `the record carries no pair identity, and the subject of this format is THREE trees — the pair is where the assertion lives, so a record without it cannot be cited against the pair here`,
+    );
+  }
+  const pairProblems = compareIdentities([record.pair], [currentPair]);
+  const pairSummary = `${currentPair.name} head ${currentPair.head} diffHash ${currentPair.diffHash} untracked ${currentPair.untracked} untrackedDigest ${currentPair.untrackedDigest}`;
+
   if (!localOnly) {
+    if (pairProblems.length > 0) {
+      throw refuse(
+        6,
+        `${pairProblems.join("; ")} — the pair is where this record's ASSERTION lives, so it is compared in BOTH modes: a component's commits still exist wherever the trees went, but the case the certificate is about must not have moved`,
+      );
+    }
     pass(
       6,
-      "no drift check applies: this record is publishable, so it names two commit SHAs whose bytes still exist wherever the working trees went, and where those trees are now cannot invalidate it",
+      `no component drift check applies: this record is publishable, so it names two commit SHAs whose bytes still exist wherever the working trees went — but the PAIR is compared in BOTH modes, because the pair is where the assertion lives, and it matches the record: ${pairSummary}`,
     );
     return { lines, verdict: CITABLE };
   }
@@ -508,15 +568,15 @@ export function cite(input, io, lines = []) {
       `the components' current tree identities cannot be resolved (${firstLine(error)}), so the uncommitted bytes this LOCAL-ONLY record describes cannot be compared with the trees it names`,
     );
   }
-  const problems = compareIdentities(record.components, current);
+  const problems = [...compareIdentities(record.components, current), ...pairProblems];
   if (problems.length > 0) {
     throw refuse(
       6,
-      `${problems.join("; ")} — a LOCAL-ONLY record describes bytes nobody else can reproduce, so it stops being citable the moment those bytes move`,
+      `${problems.join("; ")} — a LOCAL-ONLY record describes bytes nobody else can reproduce, so it stops being citable the moment those bytes move; the pair is compared in BOTH modes on top of that, because the pair is where the assertion lives`,
     );
   }
   const summary = current.map((identity) => `${identity.name} head ${identity.head} diffHash ${identity.diffHash} untracked ${identity.untracked}`).join("; ");
-  pass(6, `both components' current tree identities match the record: ${summary}`);
+  pass(6, `both components' current tree identities match the record, and so does the pair's — which is compared in BOTH modes: ${summary}; ${pairSummary}`);
 
   return { lines, verdict: CITABLE };
 }
@@ -530,8 +590,9 @@ export function cite(input, io, lines = []) {
  *
  * @param {string[]} argv `[--certificate <path>] [--sha256 <hash>] [--local-only]`
  * @param {{out?: object, err?: object, env?: object, readBytes?: Function, identities?: Function,
- *          ancestry?: Function}} [io] every reader is injectable, which is what lets the unit cases
- *   prove the six checks without the pair's product checkouts, a real history or a permission bit
+ *          pairIdentity?: Function, machinery?: Function}} [io] every reader is injectable, which is
+ *   what lets the unit cases prove the six checks without the pair's product checkouts, a real
+ *   history or a permission bit
  * @returns {number} 0 CITABLE, 1 REFUSED, 2 misuse with nothing measured
  */
 export function main(argv, io = {}) {
@@ -540,7 +601,8 @@ export function main(argv, io = {}) {
   const context = {
     readBytes: io.readBytes ?? ((file) => readFileSync(file)),
     identities: io.identities ?? identitiesNow,
-    ancestry: io.ancestry ?? ((commit) => ancestryOf(commit, { dir: ROOT })),
+    pairIdentity: io.pairIdentity ?? pairIdentityNow,
+    machinery: io.machinery ?? ((commit) => machineryOf(commit, { dir: ROOT })),
   };
 
   // THE BLOCK IS OWNED HERE and passed into `cite()`, not collected inside it: a refusal must keep the

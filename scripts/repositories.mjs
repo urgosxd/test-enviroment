@@ -16,8 +16,9 @@
  *   working-tree (default, today's behaviour)
  *     The sibling checkout IS the build source. Nothing is copied, nothing is pinned: the block
  *     records branch, HEAD, HEAD subject, whether the tree is dirty, a stable hash of the tracked
- *     diff and the untracked count, and the component REFUSES when its HEAD is not the manifest's
- *     declared `ref` or when `require_clean: true` meets a dirty tree.
+ *     diff, the untracked count AND a digest of those untracked paths' contents, and the component
+ *     REFUSES when its HEAD is not the manifest's declared `ref` or when `require_clean: true` meets
+ *     a dirty tree.
  *
  *   clone (opt-in, REPO_MODE=clone)
  *     Each component is cloned from its local path into `runs/<run token>/repos/<name>` and
@@ -228,6 +229,107 @@ export function trackedDiffHash(dir, pathspec = []) {
   return `sha256:${createHash("sha256").update(buffer).digest("hex").slice(0, 16)}`;
 }
 
+/**
+ * The digest of a CLEAN untracked set: the sha256 of EMPTY bytes, in the same shape as
+ * {@link CLEAN_DIFF_HASH}.
+ *
+ * A constant rather than "no value", so a clean tree's identity is STABLE and COMPARABLE: two clean
+ * trees of the same component answer one string, and a caller can ask "is anything untracked here?"
+ * by comparing against it instead of by branching on a missing field. It is the value the digest
+ * itself produces for an empty list — the constant names it, it does not override it.
+ */
+export const CLEAN_UNTRACKED_DIGEST = `sha256:${createHash("sha256").update(Buffer.alloc(0)).digest("hex")}`;
+
+/** Byte order, never the host locale: a digest that sorts differently on another machine is not stable. */
+function byteOrder(left, right) {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+/** Is this repository-relative path inside one of the excluded directories? */
+function isExcluded(pathname, excludePaths) {
+  return excludePaths.some((excluded) => pathname === excluded || pathname.startsWith(`${excluded}/`));
+}
+
+/**
+ * The UNTRACKED paths git lists, respecting `.gitignore` and excluding named directories.
+ *
+ * `-z` and not a newline-separated listing: a path may contain a newline, and splitting on `\n`
+ * would then invent two paths out of one. The exclusion pathspecs are git's own `:(exclude)`
+ * magic, so an ignored directory is never even listed — `artifacts/`, `node_modules/` and
+ * `workdir/` cannot enter an identity, which is what makes the identity about the CODE.
+ */
+function untrackedPaths(dir, excludePaths) {
+  const args = ["-C", dir, "ls-files", "--others", "--exclude-standard", "-z"];
+  if (excludePaths.length > 0) args.push("--", ".", ...excludePaths.map((excluded) => `:(exclude)${excluded}`));
+  const raw = execFileSync("git", args, {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  return raw.split("\u0000").filter((one) => one !== "");
+}
+
+/**
+ * A STABLE DIGEST of the untracked paths AND THEIR CONTENTS: `sha256:<64 hex>` over the sorted
+ * (path, git blob sha) pairs.
+ *
+ * WHY THE CONTENT AND NOT ONLY THE COUNT. A count says "something untracked exists"; it says nothing
+ * about WHICH bytes, so editing a file that is already untracked moves no field at all — and a
+ * LOCAL-ONLY record of those bytes stays citable through the edit. That is the same lie the tree
+ * identity exists to kill, one level down, and the two-agent case is where it bites: on the day two
+ * agents are working, their work IS untracked. Content is hashed through git's own blob hashing
+ * (`git hash-object`), so the value agrees with what git would store and needs no second
+ * implementation of "what is a file's content".
+ *
+ * A PATH CONTAINING A LINE BREAK IS REFUSED BY NAME, and the reason is NOT that this listing cannot
+ * carry it: `-z` is NUL-separated, so it can, and the COUNT is read from this very same listing
+ * (`untrackedPaths(dir, excludePaths).length` in {@link treeIdentity}) — so the count and this digest
+ * always describe ONE set. The refusal exists because the identity publishes more than those two
+ * fields: `changedPaths` is read from `git status --porcelain`, which is newline-separated, and the
+ * record's page prints paths as lines. A name with a line break would be ambiguous in THOSE fields
+ * while being exact in these two, and an identity whose halves disagree about which files it is
+ * talking about is the defect this module exists to remove. So it refuses the path by name — a
+ * refusal a human can act on — instead of shipping a hash over a set the rest of the identity cannot
+ * describe.
+ *
+ * @param {string} name the component, for the refusal's sentence
+ * @param {string} dir the checkout
+ * @param {string[]} excludePaths repository-relative directories to leave out of the identity
+ * @returns {string} `sha256:<64 hex>`, or {@link CLEAN_UNTRACKED_DIGEST} for an empty set
+ */
+function untrackedDigestOf(name, dir, excludePaths) {
+  const paths = untrackedPaths(dir, excludePaths).sort(byteOrder);
+  if (paths.length === 0) return CLEAN_UNTRACKED_DIGEST;
+
+  const unrepresentable = paths.find((one) => one.includes("\n") || one.includes("\r"));
+  if (unrepresentable !== undefined) {
+    throw new Error(
+      `${name}: an untracked path in ${dir} contains a line break (${JSON.stringify(unrepresentable)}), and this identity refuses it rather than mis-hash it — the untracked count and this digest are read from two listings, and a name one of them cannot hand back would make them describe different sets`,
+    );
+  }
+
+  let blobs;
+  try {
+    blobs = execFileSync("git", ["-C", dir, "hash-object", "--", ...paths], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      maxBuffer: 256 * 1024 * 1024,
+    })
+      .split("\n")
+      .filter((one) => one !== "");
+  } catch (error) {
+    throw new Error(`${name}: an untracked path in ${dir} could not be hashed (${String(error?.message ?? error).split("\n")[0]}), so these bytes cannot be identified`);
+  }
+  if (blobs.length !== paths.length) {
+    throw new Error(`${name}: git hashed ${blobs.length} untracked path(s) but listed ${paths.length} in ${dir}, so these bytes cannot be identified`);
+  }
+
+  // An ORDERED SET of (path, blob sha) pairs, sorted by path, serialised unambiguously: JSON escapes
+  // every separator, so two different sets can never serialise to the same bytes.
+  const pairs = paths.map((pathname, index) => [pathname, blobs[index]]);
+  return `sha256:${createHash("sha256").update(JSON.stringify(pairs)).digest("hex")}`;
+}
+
 /** Does HEAD satisfy the declared ref? A sha is a prefix match; anything else is a branch name. */
 function refMatches(declared, head, branch) {
   if (/^[0-9a-f]{7,40}$/i.test(declared)) return head.toLowerCase().startsWith(declared.toLowerCase());
@@ -271,23 +373,42 @@ function unidentifiable(name, dir) {
  * not have to know that to learn nobody is on a branch. `gitRef` keeps git's own answer, because the
  * provenance block has printed it since before this primitive existed and its output does not move.
  *
+ * `untracked` is the COUNT, kept beside `untrackedDigest` for a human reader; the digest is what
+ * binds WHICH untracked bytes are here (see {@link untrackedDigestOf}).
+ *
+ * `excludePaths` leaves named directories out of the identity — untracked listing, tracked diff and
+ * the changed paths alike. It exists for one caller and one reason: the PAIR repository holds
+ * `evidence/`, which THIS TOOLBOX writes into, so counting those bytes would let writing record #2
+ * invalidate record #1. A component passes nothing and its identity is unchanged.
+ *
  * @param {string} name the component's name, as the manifest declares it
  * @param {string} dir the directory to identify — a checkout this module must never write to
+ * @param {{excludePaths?: string[]}} [options] repository-relative directories to leave out
  * @returns {{name: string, path: string, head: string, branch: string, gitRef: string, dirty: boolean,
- *   changed: number, changedPaths: string[], diffHash: string, untracked: number}}
- * @throws when the tree cannot be identified at all; the message names the component and the path
+ *   changed: number, changedPaths: string[], diffHash: string, untracked: number,
+ *   untrackedDigest: string}}
+ * @throws when the tree cannot be identified at all, or when an untracked path cannot be represented;
+ *   the message names the component and the path
  */
-export function treeIdentity(name, dir) {
+export function treeIdentity(name, dir, options = {}) {
   const blocked = unidentifiable(name, dir);
   if (blocked !== null) throw new Error(`${blocked.message}, so its bytes cannot be identified`);
+  const excludePaths = Array.isArray(options.excludePaths) ? options.excludePaths : [];
+  // The pathspec of the TRACKED diff: the whole tree, minus the excluded directories. With nothing
+  // excluded the pathspec is empty, so the value is byte-identical to what it always was.
+  const diffPathspec = excludePaths.length === 0 ? [] : [".", ...excludePaths.map((excluded) => `:(exclude)${excluded}`)];
 
   const gitRef = gitText(dir, ["rev-parse", "--abbrev-ref", "HEAD"]);
   const status = gitStatus(dir);
   // A porcelain line is `XY <path>`, so the path starts at the third character — and it is sliced
   // per line, never on the joined output, because the first column of the first line carries a
   // meaningful space (see {@link gitStatus}).
-  const changedPaths = status.filter((line) => !line.startsWith("??")).map((line) => line.slice(3));
-  const untracked = gitText(dir, ["ls-files", "--others", "--exclude-standard"]).split("\n").filter((line) => line !== "").length;
+  const changedPaths = status
+    .filter((line) => !line.startsWith("??"))
+    .map((line) => line.slice(3))
+    .filter((pathname) => !isExcluded(pathname, excludePaths));
+  const untracked = untrackedPaths(dir, excludePaths).length;
+  const untrackedDigest = untrackedDigestOf(name, dir, excludePaths);
 
   return {
     name,
@@ -298,8 +419,9 @@ export function treeIdentity(name, dir) {
     dirty: changedPaths.length > 0,
     changed: changedPaths.length,
     changedPaths,
-    diffHash: trackedDiffHash(dir),
+    diffHash: trackedDiffHash(dir, diffPathspec),
     untracked,
+    untrackedDigest,
   };
 }
 
@@ -346,6 +468,7 @@ export function inspect(name, component, dir) {
   const subject = gitText(dir, ["log", "-1", "--pretty=%s"]);
   const changed = identity.changedPaths;
   const untracked = identity.untracked;
+  const untrackedDigest = identity.untrackedDigest;
   const dirty = identity.dirty;
   const diff = identity.diffHash;
 
@@ -361,7 +484,7 @@ export function inspect(name, component, dir) {
     );
   }
 
-  return { ...base, branch, head, subject, dirty, changed: changed.length, untracked, diff, issues };
+  return { ...base, branch, head, subject, dirty, changed: changed.length, untracked, untrackedDigest, diff, issues };
 }
 
 /**
@@ -420,6 +543,10 @@ export function provenanceReport(resolved) {
             dirty: state.dirty,
             changed: state.changed,
             untracked: state.untracked,
+            // The digest is in the STRUCTURE only: the human line above keeps the shape it has always
+            // had, and a 64-hex value on every line would push the facts that decide the verdict out
+            // of view. The structured block is where a machine reads the new field.
+            untrackedDigest: state.untrackedDigest,
             diff: state.diff,
           }),
       packages: state.packages,

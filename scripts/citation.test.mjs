@@ -22,12 +22,13 @@
  *
  * ## What is injected, and the two places it is not
  *
- * The identity reader, the git ancestry check and the file reader arrive through `io`, so no case here
+ * The identity reader, the machinery check and the file reader arrive through `io`, so no case here
  * needs the pair's product checkouts, a real core history, or a permission bit. The two deliberate
  * exceptions are the ones that must not be faked:
  *
- *   * the ancestry check is proven against a scratch `git` repository — commit A, a record naming A,
- *     then a branch from BEFORE A whose HEAD does not contain it;
+ *   * the machinery check — an EQUALITY between the record's `tool.commit` and this HEAD — is proven
+ *     against a scratch `git` repository: commit A, a record naming A, then ONE commit past A, so the
+ *     case also shows what the OLD ancestry rule would have permitted and refused to;
  *   * the drift check is proven with an UNTRACKED-ONLY difference, because that is the exact case a
  *     `head` + `diffHash` comparison would silently get wrong (an untracked file the build reads moves
  *     no tracked diff at all).
@@ -41,9 +42,9 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import os from "node:os";
 import path from "node:path";
 
-import { ancestryOf, compareIdentities, main as citeMain } from "./citation.mjs";
-import { composeRecord, LOCAL_ONLY_REASON, MODE_COMMITTED, MODE_WORKING_TREE, NOT_COVERED, SCHEMA } from "./certify.mjs";
-import { CLEAN_DIFF_HASH, treeIdentity } from "./repositories.mjs";
+import { machineryOf, compareIdentities, main as citeMain } from "./citation.mjs";
+import { composeRecord, LOCAL_ONLY_REASON, MODE_COMMITTED, MODE_WORKING_TREE, NOT_COVERED, PAIR_NAME, SCHEMA, SCHEMA_V1 } from "./certify.mjs";
+import { CLEAN_DIFF_HASH, CLEAN_UNTRACKED_DIGEST, treeIdentity } from "./repositories.mjs";
 import { commandHelp, helpText, main as cliMain, parse } from "./cli.mjs";
 
 // ---------------------------------------------------------------------------------------
@@ -54,8 +55,10 @@ const TOOL = Object.freeze({ commit: "0123456789abcdef0123456789abcdef01234567",
 const HEAD_NOW = "7".repeat(40);
 const BACKEND_HEAD = "d5173379e8be41eb2ea8055755f735b78e8e915b";
 const FRONTEND_HEAD = "eb5a430c5dcd68713ef4dcd4f37d42cf91194cb5";
+const PAIR_HEAD = "9a7c1f2e3d4b5a69788796a5b4c3d2e1f0011223";
 const BACKEND_DIRTY = "sha256:1111111111111111";
 const FRONTEND_DIRTY = "sha256:2222222222222222";
+const PAIR_DIRTY = "sha256:3333333333333333";
 
 const CITABLE_LINE = "citation: CITABLE";
 
@@ -71,6 +74,7 @@ function component(name, head, overrides = {}) {
     changed: 0,
     changedPaths: [],
     untracked: 0,
+    untrackedDigest: CLEAN_UNTRACKED_DIGEST,
     diffHash: CLEAN_DIFF_HASH,
     ...overrides,
   };
@@ -81,6 +85,9 @@ const LOCAL = () => [
   component("backend", BACKEND_HEAD, { dirty: true, changed: 2, diffHash: BACKEND_DIRTY }),
   component("frontend", FRONTEND_HEAD, { dirty: true, changed: 1, diffHash: FRONTEND_DIRTY }),
 ];
+
+/** The THIRD tree. Recorded exactly like a component, under its own name. */
+const PAIR = (overrides = {}) => component(PAIR_NAME, PAIR_HEAD, { branch: "main", gitRef: "main", ...overrides });
 
 function sha256Of(bytes) {
   return `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
@@ -96,12 +103,13 @@ function scratchRoot(t) {
  * A record PAIR on disk, written by `certify`'s own composer: `certificate.json` and
  * `certificate.txt`, in `evidence/<feature>/`, exactly where `certify` puts them.
  */
-function writePair(root, { feature = "two-agents", identities = CLEAN(), mode = MODE_COMMITTED, scenarioExit = 0, tool = TOOL } = {}) {
+function writePair(root, { feature = "two-agents", identities = CLEAN(), pair = PAIR(), mode = MODE_COMMITTED, scenarioExit = 0, tool = TOOL } = {}) {
   const localOnly = mode === MODE_WORKING_TREE;
   const composed = composeRecord({
     feature,
     decision: { mode, localOnly, publishable: !localOnly },
     identities,
+    pair,
     tool,
     images: [],
     scenario: {
@@ -136,7 +144,7 @@ function fingerprint(directory) {
  * The fingerprint is asserted on EVERY case that names a pair directory, which is what makes "a
  * citation is a read" a measurement instead of a claim.
  */
-function citation(argv, { watch, env = {}, identities, ancestry, readBytes } = {}) {
+function citation(argv, { watch, env = {}, identities, pair, machinery, readBytes } = {}) {
   const before = watch === undefined ? undefined : fingerprint(watch);
   const out = [];
   const err = [];
@@ -145,11 +153,13 @@ function citation(argv, { watch, env = {}, identities, ancestry, readBytes } = {
     out: { write: (chunk) => out.push(chunk) },
     err: { write: (chunk) => err.push(chunk) },
     identities: () => (identities === undefined ? CLEAN() : identities),
+    // The pair is resolved in BOTH modes, so every case names one; the default is the clean fixture.
+    pairIdentity: () => (pair === undefined ? PAIR() : pair),
   };
-  // `ancestry: null` means "use the program's REAL reader" — the default a human gets — which is what
+  // `machinery: null` means "use the program's REAL reader" — the default a human gets — which is what
   // the sha-guard case needs: the guard must hold without an injected answer.
-  if (ancestry !== null) {
-    io.ancestry = ancestry ?? (() => ({ ancestor: true, head: HEAD_NOW, detail: `merge-base says ${TOOL.commit} is an ancestor` }));
+  if (machinery !== null) {
+    io.machinery = machinery ?? (() => ({ same: true, head: TOOL.commit, detail: "it IS this checkout's HEAD" }));
   }
   if (readBytes !== undefined) io.readBytes = readBytes;
 
@@ -252,11 +262,88 @@ test("S5: a JSON document that is not a record, and a record of another schema, 
   writeFileSync(notJson, "certificate - not JSON at all\n");
   assertRefused(citation([], { watch: directory, env: { CITATION_CERTIFICATE: notJson } }), 1, [/not a JSON document/]);
 
-  writeFileSync(notJson, `${JSON.stringify({ schema: "testenv/certificate/v2", verdict: "CERTIFIED" }, null, 2)}\n`);
+  writeFileSync(notJson, `${JSON.stringify({ schema: "testenv/certificate/v99", verdict: "CERTIFIED" }, null, 2)}\n`);
   assertRefused(citation([], { watch: directory, env: { CITATION_CERTIFICATE: notJson } }), 1, [
-    /testenv\/certificate\/v2/,
+    /testenv\/certificate\/v99/,
     new RegExp(SCHEMA.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
   ]);
+});
+
+test("S15: a v1 record is REFUSED in ONE sentence that says the subject gained a third tree and to re-certify", (t) => {
+  const root = scratchRoot(t);
+  const directory = path.join(root, "evidence", "old-shape");
+  mkdirSync(directory, { recursive: true });
+  const file = path.join(directory, "certificate.json");
+  // A REAL v1 record: the fields are those of a two-tree certificate, which is the point — it carries
+  // no pair identity, so comparing it against three trees would invent one it never had.
+  writeFileSync(
+    file,
+    `${JSON.stringify(
+      {
+        schema: SCHEMA_V1,
+        feature: "old-shape",
+        mode: MODE_COMMITTED,
+        publishable: { value: true, reason: "clean" },
+        localOnly: { value: false, reason: "clean" },
+        tool: TOOL,
+        components: CLEAN(),
+        images: [],
+        scenario: { exit: 0 },
+        verdict: "CERTIFIED",
+        notCovered: [],
+      },
+      null,
+      2,
+    )}\n`,
+  );
+
+  const result = citation([], { watch: directory, env: { CITATION_CERTIFICATE: file } });
+  assertRefused(result, 1, [
+    new RegExp(SCHEMA_V1.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
+    /THIRD tree/,
+    /re-certify/,
+  ]);
+  // It is a MIGRATION, not a mystery: what changed is named, and so is the remedy.
+  assert.doesNotMatch(result.out, /format nobody here was promised/);
+  assert.equal(result.lines.length, 2, `one refusal and the verdict, nothing measured after it: ${result.out}`);
+});
+
+test("S5: --sha256 accepts the BARE hex and the sha256:-prefixed form, and a real mismatch prints two distinguishable values (1)", (t) => {
+  const root = scratchRoot(t);
+  const pair = writePair(root);
+  const actual = sha256Of(readFileSync(pair.json));
+  const bare = actual.slice("sha256:".length);
+
+  // THE BUG THIS CASE PINS: a bare value used to refuse while printing the SAME hash twice —
+  // `--sha256 <hex> does not match ... whose sha256 is sha256:<hex>` — a self-contradictory sentence.
+  const bareResult = citation(["--sha256", bare], { watch: pair.directory, env: { CITATION_CERTIFICATE: pair.json } });
+  assert.equal(bareResult.code, 0, bareResult.out + bareResult.err);
+  assert.equal(bareResult.last, CITABLE_LINE);
+  assert.match(bareResult.out, /^PASS 2\..*matches/m);
+  assert.match(bareResult.out, /prefix is optional/);
+  assert.match(bareResult.out, /hex case is ignored/);
+
+  const prefixed = citation(["--sha256", actual], { watch: pair.directory, env: { CITATION_CERTIFICATE: pair.json } });
+  assert.equal(prefixed.code, 0, prefixed.out + prefixed.err);
+  assert.equal(prefixed.last, CITABLE_LINE);
+
+  // THE CASE IS NOT PART OF A HEX VALUE: `1BC38700…` IS `1bc38700…`, so an uppercased spelling (with the
+  // prefix in either case, or none) is the same claim and must not refuse as a mismatch.
+  for (const spelling of [bare.toUpperCase(), `SHA256:${bare.toUpperCase()}`, `sha256:${bare.toUpperCase()}`, `SHa256:${bare}`]) {
+    const upper = citation(["--sha256", spelling], { watch: pair.directory, env: { CITATION_CERTIFICATE: pair.json } });
+    assert.equal(upper.code, 0, `'${spelling}' is the file's hash: ${upper.out}${upper.err}`);
+    assert.equal(upper.last, CITABLE_LINE);
+    assert.match(upper.out, /the hex case is ignored/);
+  }
+
+  // A REAL mismatch, and the sentence must let a reader see WHICH value is wrong: the bare value they
+  // gave is echoed as given, the normalised reading is named, and the file's hash is named separately.
+  const wrongBare = "f".repeat(64);
+  const refused = citation(["--sha256", wrongBare], { watch: pair.directory, env: { CITATION_CERTIFICATE: pair.json } });
+  assertRefused(refused, 2, [new RegExp(wrongBare), new RegExp(actual.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), /the file's own hash is/]);
+  const line = refused.lines.find((one) => one.startsWith("REFUSED 2."));
+  assert.ok(line.includes(wrongBare) && line.includes(actual), `both values are in the refusal: ${line}`);
+  assert.ok(!line.includes(`'${wrongBare}' does not match the bytes of ${pair.json}: the value you gave reads as sha256:${wrongBare}, and the file's own hash is sha256:${wrongBare}`), "the refusal cannot print one value as two");
 });
 
 test("S5: --sha256 matching the named bytes passes, and a mismatch is REFUSED naming BOTH values (1)", (t) => {
@@ -281,19 +368,20 @@ test("S5: a verdict that is not CERTIFIED is REFUSED naming the verdict the reco
   assertRefused(result, 3, [/NOT CERTIFIED/, /red run/]);
 });
 
-test("S5: a tool.commit that is not an ancestor of this HEAD is REFUSED — machinery moved (1)", (t) => {
+test("S5: a tool.commit that is NOT this HEAD is REFUSED — one equality, naming both shas (1)", (t) => {
   const root = scratchRoot(t);
   const pair = writePair(root);
   const result = citation([], {
     watch: pair.directory,
     env: { CITATION_CERTIFICATE: pair.json },
-    ancestry: () => ({ ancestor: false, head: HEAD_NOW, detail: `${TOOL.commit} is not an ancestor of HEAD` }),
+    machinery: () => ({ same: false, head: HEAD_NOW, detail: "it is not this checkout's HEAD" }),
   });
   assertRefused(result, 4, [
     new RegExp(TOOL.commit),
     new RegExp(HEAD_NOW),
-    /not the machinery at HEAD/,
-    /machinery moved/,
+    /THIS machinery at/,
+    /DIFFERENT sha/,
+    /cannot outlive the code that produced it/,
   ]);
 });
 
@@ -385,14 +473,17 @@ test("S5: the untracked-only drift, end to end on a REAL repository — the two 
   const moved = treeIdentity("backend", directory);
 
   // The fields a two-field comparison trusts are IDENTICAL — which is exactly why this case is the one
-  // that would otherwise be declared citable, and why the comparison has to include `untracked`.
+  // that would otherwise be declared citable, and why the comparison has to include `untracked` AND the
+  // digest that binds the new file's contents.
   assert.equal(moved.head, recorded.head, "the tracked HEAD did not move");
   assert.equal(moved.diffHash, recorded.diffHash, "the tracked diff did not move: that is what makes this case invisible to it");
   assert.equal(moved.untracked, 1, "the count did move");
+  assert.notEqual(moved.untrackedDigest, recorded.untrackedDigest, "and so did the digest, because a new path is new content");
 
   const problems = compareIdentities([recorded], [moved]);
-  assert.equal(problems.length, 1, `exactly one difference: ${problems.join("; ")}`);
+  assert.equal(problems.length, 2, `two differences, both named: ${problems.join("; ")}`);
   assert.equal(problems[0], "backend: untracked was 0 in the record and is now 1");
+  assert.match(problems[1], /^backend: untrackedDigest was sha256:[0-9a-f]{64} in the record and is now sha256:[0-9a-f]{64}$/);
 
   // And the record is refused through the program's door, with those REAL identities.
   const root = scratchRoot(t);
@@ -405,14 +496,14 @@ test("S5: the untracked-only drift, end to end on a REAL repository — the two 
   assertRefused(result, 6, [/backend/, /untracked was 0 in the record and is now 1/]);
 });
 
-test("S6: the record states the LIMIT of the identity — the presence and count of untracked paths, not their contents", (t) => {
+test("S6: the record discloses what the identity does NOT bind — a file's mode and its timestamps — under a stable id", (t) => {
   const entry = NOT_COVERED.find((item) => item.id === "untracked-contents");
   assert.ok(entry !== undefined, "the record must carry this limit under a stable id");
   assert.equal(NOT_COVERED.filter((item) => item.id === "untracked-contents").length, 1, "said once, not twice");
-  assert.match(entry.text, /contents/i, "the limit names what it does NOT bind");
-  assert.match(entry.text, /presence/, "and what it does");
-  assert.match(entry.text, /count/, "including the count, which is the field that moves when a path is added");
-  assert.match(entry.text, /already untracked/, "and the case a reader will hit: editing a file that is already untracked");
+  assert.match(entry.text, /CONTENT/, "the entry says what IS bound, so the id cannot be read as its old claim");
+  assert.match(entry.text, /untrackedDigest/, "and by which field");
+  assert.match(entry.text, /MODE/, "and names what it does NOT bind");
+  assert.match(entry.text, /timestamps/, "including the half a reader would assume it covers");
 
   // Read from the RECORD a human gets, not only from the module: the page and the JSON both carry it.
   const root = scratchRoot(t);
@@ -436,15 +527,35 @@ test("S5: a publishable record STAYS citable while the current trees are dirty �
   assert.match(result.out, /^PASS 6\..*publishable/m);
 });
 
+test("S15: the PAIR is compared in BOTH modes — the case file moving by one byte refuses a LOCAL-ONLY record AND a publishable one", (t) => {
+  // A publishable record names two immutable component commits, so WHERE the components are now cannot
+  // invalidate it. The pair is different: the case file the certificate asserts lives there, so the
+  // pair is compared in both modes. That asymmetry is the rule, and these two cases are its two halves.
+  for (const mode of [MODE_COMMITTED, MODE_WORKING_TREE]) {
+    const root = scratchRoot(t);
+    const identities = mode === MODE_WORKING_TREE ? LOCAL() : CLEAN();
+    const recordedPair = PAIR();
+    const pair = writePair(root, { mode, identities, pair: recordedPair });
+
+    // THE CASE MOVED BY ONE BYTE: the pair's tracked diff is a different hash and nothing else changed.
+    const movedPair = PAIR({ dirty: true, changed: 1, diffHash: PAIR_DIRTY });
+    assert.equal(movedPair.head, recordedPair.head, "the pair is still at the same HEAD");
+    const result = citation(["--local-only"], { watch: pair.directory, env: { CITATION_CERTIFICATE: pair.json }, identities, pair: movedPair });
+
+    assertRefused(result, 6, [/pair/, new RegExp(PAIR_DIRTY), new RegExp(CLEAN_DIFF_HASH)]);
+    assert.match(result.out, /compared in BOTH modes/);
+  }
+});
+
 test("S5: the ORDER is part of the rule — a record failing two checks names the EARLIER one", (t) => {
   const root = scratchRoot(t);
   const pair = writePair(root, { scenarioExit: 1, mode: MODE_WORKING_TREE, identities: LOCAL() });
-  // Fails check 3 (verdict), check 4 (ancestry) and check 5 (no --local-only) at once.
+  // Fails check 3 (verdict), check 4 (machinery) and check 5 (no --local-only) at once.
   const result = citation([], {
     watch: pair.directory,
     env: { CITATION_CERTIFICATE: pair.json },
     identities: [component("backend", "1".repeat(40)), component("frontend", "2".repeat(40))],
-    ancestry: () => ({ ancestor: false, head: HEAD_NOW, detail: "not an ancestor" }),
+    machinery: () => ({ same: false, head: HEAD_NOW, detail: "it is not this checkout's HEAD" }),
   });
   assertRefused(result, 3, [/NOT CERTIFIED/]);
   assert.doesNotMatch(result.out, /^REFUSED [456]\./m);
@@ -488,27 +599,27 @@ test("S5: a tool.commit that is not a sha is refused BEFORE git is invoked at al
   const nowhere = path.join(os.tmpdir(), "citation-no-such-checkout");
   assert.equal(existsSync(nowhere), false, "the fixture directory must not exist, or the proof is void");
   for (const commit of ["--output=/tmp/pwn", "-x", "HEAD; echo pwned", "zzzzzzz", "", " HEAD", "../HEAD"]) {
-    const answer = ancestryOf(commit, { dir: nowhere });
-    assert.equal(answer.ancestor, false, `'${commit}' must not be an ancestor`);
+    const answer = machineryOf(commit, { dir: nowhere });
+    assert.equal(answer.same, false, `'${commit}' must not be this HEAD`);
     assert.equal(answer.head, "(not read)", `'${commit}': no HEAD was read, so the answer must not claim one`);
     assert.match(answer.detail, /is not a commit sha/, `'${commit}' is refused as its own state`);
     assert.match(answer.detail, /git was not invoked/, `'${commit}': the guard runs before git, and says so`);
   }
 
-  // And through the program's own door, with the REAL ancestry reader and no injection: the record's
+  // And through the program's own door, with the REAL machinery reader and no injection: the record's
   // `--output=/tmp/pwn` is refused as a bad sha, and no file appears where a git option would have put it.
   const root = scratchRoot(t);
   const pair = writePair(root, { tool: { commit: "--output=/tmp/pwn", branch: "main" } });
-  const result = citation([], { watch: pair.directory, env: { CITATION_CERTIFICATE: pair.json }, ancestry: null });
+  const result = citation([], { watch: pair.directory, env: { CITATION_CERTIFICATE: pair.json }, machinery: null });
   assertRefused(result, 4, [/--output=\/tmp\/pwn/, /is not a commit sha/]);
   assert.equal(existsSync("/tmp/pwn"), false, "a value from a record was never handed to git");
 });
 
 // ---------------------------------------------------------------------------------------
-// S5(c) — the real ancestry check, on a scratch repository
+// S5(c) — the real machinery check (an EQUALITY with this HEAD), on a scratch repository
 // ---------------------------------------------------------------------------------------
 
-test("S5: tool.commit must be an ancestor of HEAD — proven on a scratch repository, branch from BEFORE the commit", (t) => {
+test("S5: tool.commit must EQUAL HEAD — a scratch repository, one commit later (an ancestry rule would have permitted it)", (t) => {
   const directory = mkdtempSync(path.join(os.tmpdir(), "citation-git-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const git = (...args) => execFileSync("git", ["-C", directory, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -517,39 +628,40 @@ test("S5: tool.commit must be an ancestor of HEAD — proven on a scratch reposi
   git("config", "user.name", "case");
   writeFileSync(path.join(directory, "machinery.mjs"), "export const version = 1;\n");
   git("add", "machinery.mjs");
-  git("commit", "-q", "-m", "before");
-  const before = git("rev-parse", "HEAD");
-  writeFileSync(path.join(directory, "machinery.mjs"), "export const version = 2;\n");
-  git("add", "machinery.mjs");
   git("commit", "-q", "-m", "the machinery the record names");
   const recorded = git("rev-parse", "HEAD");
 
-  const ancestor = ancestryOf(recorded, { dir: directory });
-  assert.equal(ancestor.ancestor, true, `at ${recorded} the record's own commit IS an ancestor`);
-  assert.equal(ancestor.head, recorded);
+  const atHead = machineryOf(recorded, { dir: directory });
+  assert.equal(atHead.same, true, `at ${recorded} the record's own commit IS this HEAD`);
+  assert.equal(atHead.head, recorded);
 
-  // A branch from BEFORE the recorded commit: its HEAD does not contain it.
-  git("checkout", "-q", "-b", "earlier", before);
-  const moved = ancestryOf(recorded, { dir: directory });
-  assert.equal(moved.ancestor, false, "the recorded machinery is NOT an ancestor of this HEAD");
-  assert.equal(moved.head, before);
-  assert.match(moved.detail, /not an ancestor/);
+  // ONE COMMIT LATER, and the machinery is a DIFFERENT sha. THIS IS THE CASE THE ANCESTRY RULE ALLOWED:
+  // the commit below descends from `recorded`, so `merge-base --is-ancestor` would have said YES — and a
+  // record cannot outlive the code that produced it, so the answer here must be NO.
+  writeFileSync(path.join(directory, "machinery.mjs"), "export const version = 2;\n");
+  git("add", "machinery.mjs");
+  git("commit", "-q", "-m", "a later commit that REWRITES what the machinery does");
+  const later = git("rev-parse", "HEAD");
+  assert.notEqual(later, recorded);
+  assert.doesNotThrow(
+    () => execFileSync("git", ["-C", directory, "merge-base", "--is-ancestor", recorded, "HEAD"], { stdio: ["ignore", "pipe", "pipe"] }),
+    "the ancestry rule would have ANSWERED YES here — which is the sentence this case exists to pin",
+  );
 
-  // A commit this checkout has never seen is not an ancestor either, and says which state it is in.
-  const unknown = ancestryOf("f".repeat(40), { dir: directory });
-  assert.equal(unknown.ancestor, false);
-  assert.match(unknown.detail, /cannot resolve/);
+  const moved = machineryOf(recorded, { dir: directory });
+  assert.equal(moved.same, false, "the recorded machinery is NOT this HEAD, though it is an ancestor of it");
+  assert.equal(moved.head, later);
 
-  // The whole check, through the module's own door, with the REAL `git merge-base --is-ancestor`.
-  const root = mkdtempSync(path.join(os.tmpdir(), "citation-real-ancestry-"));
+  // The whole check, through the module's own door, with the REAL reader and the real checkout.
+  const root = mkdtempSync(path.join(os.tmpdir(), "citation-real-machinery-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const pair = writePair(root, { tool: { commit: recorded, branch: "main" } });
   const result = citation([], {
     watch: pair.directory,
     env: { CITATION_CERTIFICATE: pair.json },
-    ancestry: (commit) => ancestryOf(commit, { dir: directory }),
+    machinery: (commit) => machineryOf(commit, { dir: directory }),
   });
-  assertRefused(result, 4, [new RegExp(recorded), new RegExp(before), /not the machinery at HEAD/]);
+  assertRefused(result, 4, [new RegExp(recorded), new RegExp(later), /DIFFERENT sha/, /cannot outlive the code that produced it/]);
 });
 
 // ---------------------------------------------------------------------------------------
@@ -650,11 +762,13 @@ test("S8: the index page lists five verbs in one sentence, and citation's page s
   assert.match(page, /make target: citation/);
   // The guarantees state the six checks AND their order, the human's flag, and the publishable half.
   assert.match(page, /SIX CHECKS IN THIS ORDER/);
-  for (const subject of ["schema", "sha256", "CERTIFIED", "ancestor", "--local-only", "untracked"]) {
+  for (const subject of ["schema", "sha256", "CERTIFIED", "EQUALS", "--local-only", "untrackedDigest", "pair"]) {
     assert.ok(page.includes(subject), `the page names ${subject} as one of the checks`);
   }
+  assert.doesNotMatch(page, /\bancestor\b/, "the page never calls the rule an ancestry rule: the equality replaced it");
+  assert.match(page, /third tree/i, "and a v1 record is refused for a named reason");
   assert.match(page, /the claim is theirs/);
-  assert.match(page, /publishable[\s\S]*NOT invalidated by where the working trees went/);
+  assert.match(page, /publishable[\s\S]*compared in BOTH modes/);
   // And the doesNot half: three things it explicitly refuses to be.
   assert.match(page, /does not re-run the scenario/);
   assert.match(page, /does not re-read the images/);
@@ -701,7 +815,7 @@ test("S5: the PAGE door — a .txt names a LOCAL-ONLY record, and the refusal st
   assert.match(result.last, /^citation: REFUSED - /);
 });
 
-test("S6: the DISCLOSED LIMIT is true — editing a file that is ALREADY untracked leaves the identity, and the comparison, unchanged", (t) => {
+test("S6: the DISCLOSED LIMIT is true — the identity binds untracked CONTENT, and NOT a file's mode or timestamps", (t) => {
   const directory = mkdtempSync(path.join(os.tmpdir(), "citation-limit-real-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const git = (...args) => execFileSync("git", ["-C", directory, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -717,20 +831,28 @@ test("S6: the DISCLOSED LIMIT is true — editing a file that is ALREADY untrack
   assert.equal(recorded.untracked, 1);
 
   // EDIT the bytes of the file that is ALREADY untracked. The path is the same and the count is the
-  // same, so nothing the identity binds has moved — this is precisely the LIMIT disclosed under the
-  // `untracked-contents` id in `notCovered`, proven rather than asserted. IF the identity ever binds
-  // those bytes, THIS CASE MUST CHANGE WITH THAT ENTRY — the two statements are one claim.
+  // same, and `diffHash` does not move either — but the IDENTITY DOES, because `untrackedDigest` binds
+  // the content. This is the hole that used to be disclosed here; it is closed, and the comparison
+  // sees it, which is the half that matters.
   writeFileSync(path.join(directory, "untracked.txt"), "completely different bytes\n");
   const afterEdit = treeIdentity("backend", directory);
 
   assert.equal(afterEdit.head, recorded.head, "the tracked HEAD is the same");
   assert.equal(afterEdit.diffHash, recorded.diffHash, "no tracked diff moved");
-  assert.equal(afterEdit.untracked, recorded.untracked, "the count is the same, so the comparison cannot see the edit");
-  assert.deepEqual(compareIdentities([recorded], [afterEdit]), [], "the identity says the trees are the ones recorded");
+  assert.equal(afterEdit.untracked, recorded.untracked, "the count is the same");
+  assert.notEqual(afterEdit.untrackedDigest, recorded.untrackedDigest, "the digest DID move: the content is bound");
+  const problems = compareIdentities([recorded], [afterEdit]);
+  assert.equal(problems.length, 1, `exactly one difference, and it is the digest: ${problems.join("; ")}`);
+  assert.match(problems[0], /^backend: untrackedDigest was sha256:[0-9a-f]{64} in the record and is now sha256:[0-9a-f]{64}$/);
 
-  // And the record still says so out loud, under the id the limit is disclosed with.
-  assert.ok(
-    NOT_COVERED.some((entry) => entry.id === "untracked-contents"),
-    "the record still carries the limit this case proves, so a reader is never told less than the tool knows",
-  );
+  // WHAT IS STILL NOT BOUND, and is what the record now discloses under that id: a file's MODE and
+  // timestamps. Git's blob hash is content, so a mode-only change to an untracked file moves nothing.
+  const modeOnly = path.join(directory, "untracked.txt");
+  execFileSync("chmod", ["600", modeOnly]);
+  const afterMode = treeIdentity("backend", directory);
+  assert.equal(afterMode.untrackedDigest, afterEdit.untrackedDigest, "a mode is not content");
+  const entry = NOT_COVERED.find((item) => item.id === "untracked-contents");
+  assert.ok(entry !== undefined, "the record still discloses what is not bound, under a stable id");
+  assert.match(entry.text, /MODE/);
+  assert.match(entry.text, /untrackedDigest/);
 });

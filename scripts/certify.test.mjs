@@ -36,8 +36,8 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import os from "node:os";
 import path from "node:path";
 
-import { main, composeRecord, findScenarioArtifact, LOCAL_ONLY_REASON, NOT_COVERED } from "./certify.mjs";
-import { treeIdentity, CLEAN_DIFF_HASH } from "./repositories.mjs";
+import { main, composeRecord, findScenarioArtifact, LOCAL_ONLY_REASON, NOT_COVERED, PAIR_NAME, SCHEMA } from "./certify.mjs";
+import { treeIdentity, CLEAN_DIFF_HASH, CLEAN_UNTRACKED_DIGEST } from "./repositories.mjs";
 import { parse, main as cliMain, FLAGS } from "./cli.mjs";
 
 // ---------------------------------------------------------------------------------------
@@ -46,6 +46,7 @@ import { parse, main as cliMain, FLAGS } from "./cli.mjs";
 
 const BACKEND_HEAD = "d5173379e8be41eb2ea8055755f735b78e8e915b";
 const FRONTEND_HEAD = "eb5a430c5dcd68713ef4dcd4f37d42cf91194cb5";
+const PAIR_HEAD = "9a7c1f2e3d4b5a69788796a5b4c3d2e1f0011223";
 const BACKEND_DIRTY = "sha256:1111111111111111";
 const FRONTEND_DIRTY = "sha256:2222222222222222";
 
@@ -60,12 +61,16 @@ function component(name, head, overrides = {}) {
     dirty: false,
     changed: 0,
     untracked: 0,
+    untrackedDigest: CLEAN_UNTRACKED_DIGEST,
     diffHash: CLEAN_DIFF_HASH,
     ...overrides,
   };
 }
 
 const CLEAN = () => [component("backend", BACKEND_HEAD), component("frontend", FRONTEND_HEAD)];
+
+/** The THIRD tree: recorded exactly like a component, with its own name. */
+const PAIR = (overrides = {}) => component(PAIR_NAME, PAIR_HEAD, { branch: "main", gitRef: "main", ...overrides });
 
 /** The images a run built: one per component, stamped with exactly that component's identity. */
 function stampsFor(identities) {
@@ -109,6 +114,7 @@ function io(pairRoot, identities, overrides = {}) {
   return {
     env: {},
     identities: () => identities,
+    pairIdentity: () => PAIR(),
     stamps: () => stampsFor(identities),
     tool: () => ({ commit: "0123456789abcdef0123456789abcdef01234567", branch: "feat/certify-working-tree" }),
     pairRoot: () => pairRoot,
@@ -168,6 +174,222 @@ test("S1: treeIdentity records head, branch, dirty, diffHash and untracked, and 
   const withUntracked = treeIdentity("backend", directory);
   assert.equal(withUntracked.untracked, 1);
   assert.equal(withUntracked.diffHash, second.diffHash);
+});
+
+test("S1: untrackedDigest moves when the CONTENT of an already-untracked file changes — the case a count cannot see", (t) => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "certify-digest-content-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", ["-C", directory, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  git("init", "-q");
+  git("config", "user.email", "case@example.com");
+  git("config", "user.name", "case");
+  writeFileSync(path.join(directory, "file.txt"), "committed bytes\n");
+  git("add", "file.txt");
+  git("commit", "-q", "-m", "the bytes");
+
+  // ONE untracked path — the state the two-agent case lives in, because their work is not committed.
+  writeFileSync(path.join(directory, "untracked.txt"), "first bytes\n");
+  const before = treeIdentity("backend", directory);
+  assert.equal(before.untracked, 1);
+  assert.notEqual(before.untrackedDigest, CLEAN_UNTRACKED_DIGEST, "a non-empty set is never the clean constant");
+
+  // EDIT the file that is ALREADY untracked: the path is the same and the count is the same, so the
+  // fields a count-based identity trusts are all identical — and this is exactly the edit that used to
+  // slip past a record. The digest is the field that CAN see it.
+  writeFileSync(path.join(directory, "untracked.txt"), "completely different bytes\n");
+  const after = treeIdentity("backend", directory);
+  assert.equal(after.head, before.head, "the tracked HEAD did not move");
+  assert.equal(after.diffHash, before.diffHash, "no tracked diff moved");
+  assert.equal(after.untracked, before.untracked, "the count is the same: it cannot see the edit");
+  assert.notEqual(after.untrackedDigest, before.untrackedDigest, "the digest must move when the untracked bytes do");
+
+  // Restoring the bytes restores the digest: it is a function of the content, not a counter.
+  writeFileSync(path.join(directory, "untracked.txt"), "first bytes\n");
+  assert.equal(treeIdentity("backend", directory).untrackedDigest, before.untrackedDigest);
+});
+
+test("S1: a clean tree's untrackedDigest is the DEFINED constant, and a .gitignore'd path never enters it", (t) => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "certify-digest-clean-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", ["-C", directory, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  git("init", "-q");
+  git("config", "user.email", "case@example.com");
+  git("config", "user.name", "case");
+  writeFileSync(path.join(directory, ".gitignore"), "artifacts/\nnode_modules/\nworkdir/\n");
+  writeFileSync(path.join(directory, "file.txt"), "committed bytes\n");
+  git("add", ".gitignore", "file.txt");
+  git("commit", "-q", "-m", "the bytes");
+
+  const clean = treeIdentity("backend", directory);
+  assert.equal(clean.untracked, 0);
+  assert.equal(clean.untrackedDigest, CLEAN_UNTRACKED_DIGEST, "a clean tree's identity is STABLE and comparable");
+
+  // An IGNORED path is untracked by git and still not bytes this identity binds: the listing asks git
+  // for the ones a commit would pick up, so build output cannot enter the identity of the code.
+  mkdirSync(path.join(directory, "artifacts", "run"), { recursive: true });
+  writeFileSync(path.join(directory, "artifacts", "run", "scenario-all-junit.xml"), "<testsuite/>\n");
+  const withIgnored = treeIdentity("backend", directory);
+  assert.equal(withIgnored.untracked, 0, "an ignored path is not an untracked path");
+  assert.equal(withIgnored.untrackedDigest, CLEAN_UNTRACKED_DIGEST, "so it cannot move the digest either");
+
+  // And an UNIGNORED path does move it, so the case above is not passing because nothing is listed.
+  writeFileSync(path.join(directory, "notes.txt"), "a file a commit would pick up\n");
+  assert.notEqual(treeIdentity("backend", directory).untrackedDigest, CLEAN_UNTRACKED_DIGEST);
+});
+
+test("S1: an untracked path with a LINE BREAK is refused BY NAME — component and path — and not mis-hashed", (t) => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "certify-digest-break-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", ["-C", directory, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  git("init", "-q");
+  git("config", "user.email", "case@example.com");
+  git("config", "user.name", "case");
+  writeFileSync(path.join(directory, "file.txt"), "committed bytes\n");
+  git("add", "file.txt");
+  git("commit", "-q", "-m", "the bytes");
+
+  const awkward = "bad\nname.txt";
+  writeFileSync(path.join(directory, awkward), "bytes a commit would pick up\n");
+
+  // GIT ITSELF CAN CARRY THIS PATH — `-z` is NUL-separated — so the refusal is the IDENTITY's, and it
+  // exists because the identity publishes newline-delimited facts beside these two fields
+  // (`changedPaths` from `git status --porcelain`, and the record's page). An identity whose halves
+  // describe different sets is the defect this module exists to remove, so it refuses instead.
+  const represented = execFileSync("git", ["-C", directory, "ls-files", "--others", "--exclude-standard", "-z"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })
+    .split("\u0000")
+    .filter((one) => one !== "");
+  assert.deepEqual(represented, [awkward], "git's -z listing CAN carry the path: the refusal is the identity's, not git's");
+
+  let refused;
+  try {
+    treeIdentity("backend", directory);
+  } catch (error) {
+    refused = error;
+  }
+  assert.ok(refused !== undefined, "the identity must REFUSE a path it cannot describe, not answer with a hash");
+  assert.match(refused.message, /^backend: /, "the sentence names the COMPONENT");
+  assert.ok(refused.message.includes('"bad\\nname.txt"'), `the sentence names the PATH, JSON-quoted so the break is visible: ${refused.message}`);
+  assert.match(refused.message, /contains a line break/);
+  assert.match(refused.message, /refuses it rather than mis-hash it/);
+
+  // The path really was the reason: remove it and the same tree identifies again.
+  rmSync(path.join(directory, awkward));
+  const clean = treeIdentity("backend", directory);
+  assert.equal(clean.untracked, 0);
+  assert.equal(clean.untrackedDigest, CLEAN_UNTRACKED_DIGEST);
+});
+
+test("S1: the untracked COUNT and the untrackedDigest describe ONE set — git's own -z listing minus excludePaths", (t) => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "certify-digest-one-set-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", ["-C", directory, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  git("init", "-q");
+  git("config", "user.email", "case@example.com");
+  git("config", "user.name", "case");
+  writeFileSync(path.join(directory, "file.txt"), "committed bytes\n");
+  git("add", "file.txt");
+  git("commit", "-q", "-m", "the bytes");
+
+  const excluded = "excluded";
+  mkdirSync(path.join(directory, excluded), { recursive: true });
+  writeFileSync(path.join(directory, excluded, "inside.txt"), "the tool's own output\n");
+  writeFileSync(path.join(directory, "a.txt"), "first untracked file\n");
+  writeFileSync(path.join(directory, "b.txt"), "second untracked file\n");
+
+  const identity = treeIdentity("pair", directory, { excludePaths: [excluded] });
+
+  // THE SET, read here WITHOUT the module: git's own `-z` listing with the same exclusion.
+  const listing = execFileSync(
+    "git",
+    ["-C", directory, "ls-files", "--others", "--exclude-standard", "-z", "--", ".", `:(exclude)${excluded}`],
+    { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+  )
+    .split("\u0000")
+    .filter((one) => one !== "")
+    .sort();
+  assert.deepEqual(listing, ["a.txt", "b.txt"], "the excluded directory is not in the listing at all");
+  assert.equal(identity.untracked, listing.length, "the COUNT is that listing's length");
+  assert.notEqual(identity.untrackedDigest, CLEAN_UNTRACKED_DIGEST, "two untracked files are not the clean constant");
+
+  // And the DIGEST is that same set, recomputed independently: (path, git blob sha) pairs, JSON-serialised.
+  const blobs = execFileSync("git", ["-C", directory, "hash-object", "--", ...listing], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })
+    .split("\n")
+    .filter((one) => one !== "");
+  const recomputed = `sha256:${createHash("sha256").update(JSON.stringify(listing.map((pathname, index) => [pathname, blobs[index]]))).digest("hex")}`;
+  assert.equal(identity.untrackedDigest, recomputed, "one set decides both fields");
+
+  // A file inside the EXCLUDED directory moves neither; a file outside it moves both.
+  writeFileSync(path.join(directory, excluded, "more.txt"), "more of the tool's own output\n");
+  const afterExcluded = treeIdentity("pair", directory, { excludePaths: [excluded] });
+  assert.equal(afterExcluded.untracked, 2);
+  assert.equal(afterExcluded.untrackedDigest, identity.untrackedDigest);
+
+  writeFileSync(path.join(directory, "c.txt"), "a third untracked file\n");
+  const afterIncluded = treeIdentity("pair", directory, { excludePaths: [excluded] });
+  assert.equal(afterIncluded.untracked, 3);
+  assert.notEqual(afterIncluded.untrackedDigest, identity.untrackedDigest);
+});
+
+test("S15: the pair's identity EXCLUDES its own evidence/ output, so record #2 cannot invalidate record #1", (t) => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "certify-digest-pair-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", ["-C", directory, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  git("init", "-q");
+  git("config", "user.email", "case@example.com");
+  git("config", "user.name", "case");
+  mkdirSync(path.join(directory, "scenarios"));
+  writeFileSync(path.join(directory, "scenarios", "the-case.test.mjs"), "export const theCase = 1;\n");
+  git("add", ".");
+  git("commit", "-q", "-m", "the case lives in the pair");
+
+  const excluded = { excludePaths: ["evidence"] };
+  const before = treeIdentity(PAIR_NAME, directory, excluded);
+
+  // The tool writes ITS OWN evidence into the pair. With the exclusion that is invisible to the
+  // pair's identity; without it, the very act of recording moves the subject of the record.
+  mkdirSync(path.join(directory, "evidence", "two-agents"), { recursive: true });
+  writeFileSync(path.join(directory, "evidence", "two-agents", "certificate.json"), '{"schema":"testenv/certificate/v2"}\n');
+  const after = treeIdentity(PAIR_NAME, directory, excluded);
+  assert.equal(after.untracked, before.untracked, "the untracked count is unmoved by the tool's own output");
+  assert.equal(after.untrackedDigest, before.untrackedDigest, "and so is the digest, which is the field that binds content");
+  assert.equal(after.diffHash, before.diffHash);
+  assert.equal(after.dirty, false);
+
+  // The fixture is REAL: the same tree without the exclusion sees exactly those bytes.
+  const without = treeIdentity(PAIR_NAME, directory);
+  assert.equal(without.untracked, 1, "the evidence file IS untracked in the pair — the exclusion is what leaves it out");
+  assert.notEqual(without.untrackedDigest, CLEAN_UNTRACKED_DIGEST);
+
+  // A SECOND record moves neither field either: every feature would poison the next otherwise.
+  writeFileSync(path.join(directory, "evidence", "two-agents", "certificate.txt"), "certificate\n");
+  assert.equal(treeIdentity(PAIR_NAME, directory, excluded).untrackedDigest, after.untrackedDigest);
+
+  // And if `evidence/` were ever TRACKED, it is left out of the diff and the changed paths too.
+  git("add", "evidence");
+  const stagedExcluded = treeIdentity(PAIR_NAME, directory, excluded);
+  assert.equal(stagedExcluded.dirty, false, "a tracked evidence/ is not a change to the pair's code");
+  assert.equal(stagedExcluded.changed, 0);
+  assert.equal(stagedExcluded.diffHash, CLEAN_DIFF_HASH, "and it contributes nothing to the tracked diff");
+  const stagedWithout = treeIdentity(PAIR_NAME, directory);
+  assert.equal(stagedWithout.dirty, true, "the fixture is real: without the exclusion this is a change");
+  assert.notEqual(stagedWithout.diffHash, CLEAN_DIFF_HASH);
+});
+
+test("S3(d): a NON-EMPTY untrackedDigest alone makes the tree uncommitted, so an edit to an untracked file cannot be certified as a commit", (t) => {
+  const pair = scratchPair(t);
+  // A count of ZERO with a digest that is not the clean constant is the state a hand-built count would
+  // describe as committed: the decision must read the digest and refuse.
+  const identities = [component("backend", BACKEND_HEAD, { untracked: 0, untrackedDigest: "sha256:abc" }), component("frontend", FRONTEND_HEAD)];
+  const refused = call(["plan"], io(pair, identities, { env: { CERTIFY_FEATURE: "two-agents" } }));
+  assert.equal(refused.code, 1, refused.err);
+  assert.match(refused.err, /refusing to name an uncommitted tree/);
+  assert.match(refused.err, /--working-tree/);
+  assert.equal(evidenceExists(pair, "two-agents"), false);
+
+  // The same identities WITH the claim are describable, which is what makes the refusal a verdict
+  // about the subject and not a wall.
+  const claimed = call(["plan"], io(pair, identities, { env: { CERTIFY_FEATURE: "two-agents", CERTIFY_WORKING_TREE: "1" } }));
+  assert.equal(claimed.code, 0, claimed.err);
 });
 
 // ---------------------------------------------------------------------------------------
@@ -294,7 +516,8 @@ test("S4: the record carries the component identities, the tool commit, the scen
   const recorded = call(["record", "--scenario-exit", "0"], io(pair, CLEAN(), { env: { CERTIFY_FEATURE: "two-agents" } }));
   assert.equal(recorded.code, 0, recorded.err);
   const record = recordAt(pair, "two-agents");
-  assert.equal(record.schema, "testenv/certificate/v1");
+  assert.equal(record.schema, SCHEMA);
+  assert.equal(SCHEMA, "testenv/certificate/v2", "the subject gained a third tree, so the format id moved with it");
   assert.equal(record.feature, "two-agents");
   assert.equal(record.generatedAt, "2026-01-02T03:04:05Z");
   assert.equal(record.tool.commit, "0123456789abcdef0123456789abcdef01234567");
@@ -311,6 +534,33 @@ test("S4: the record carries the component identities, the tool commit, the scen
   );
   for (const entry of record.notCovered) assert.ok(entry.text.length > 0);
   assert.match(recorded.out, /sha256:/, "the command prints the JSON file's sha256 so a human can cite it");
+});
+
+// ---------------------------------------------------------------------------------------
+// S15 — THE PAIR IS A THIRD TREE, and its own record output is excluded from its identity
+// ---------------------------------------------------------------------------------------
+
+test("S15: the record carries the PAIR as a third identity, resolved like a component", (t) => {
+  const pair = scratchPair(t);
+  const recorded = call(["record", "--scenario-exit", "0"], io(pair, CLEAN(), { env: { CERTIFY_FEATURE: "two-agents" } }));
+  assert.equal(recorded.code, 0, recorded.err);
+  const record = recordAt(pair, "two-agents");
+
+  // The pair is OUTSIDE `components` on purpose: `components` is the two trees whose drift check is
+  // LOCAL-ONLY-only, and the pair is compared in both modes, so one array could not state either rule.
+  assert.equal(record.components.length, 2, "the two component identities stay two");
+  assert.equal(record.pair.name, PAIR_NAME);
+  for (const field of ["head", "branch", "dirty", "changed", "diffHash", "untracked", "untrackedDigest"]) {
+    assert.ok(field in record.pair, `the pair is recorded exactly like a component: ${field} is missing`);
+  }
+  assert.equal(record.pair.untrackedDigest, CLEAN_UNTRACKED_DIGEST);
+
+  // The page states the three trees AND why the pair's identity ignores a directory a reader sees.
+  const page = readFileSync(path.join(pair, "evidence", "two-agents", "certificate.txt"), "utf8");
+  assert.match(page, /THREE trees/);
+  assert.match(page, /pair/);
+  assert.match(page, /EXCLUDED from this identity: evidence\//);
+  assert.match(page, /writing record #2 would invalidate record #1/);
 });
 
 // ---------------------------------------------------------------------------------------
@@ -463,7 +713,7 @@ test("S4: certificate.txt carries the same facts as prose and ENDS with the one-
   const text = readFileSync(path.join(pair, "evidence", "two-agents", "certificate.txt"), "utf8");
   const lines = text.split("\n").filter((line) => line !== "");
   assert.equal(lines[lines.length - 1], "verdict: CERTIFIED", "the last line of the page is the verdict");
-  for (const fact of [BACKEND_HEAD, FRONTEND_HEAD, CLEAN_DIFF_HASH, "scenario-all-junit.xml", "sha256:abc123"]) {
+  for (const fact of [BACKEND_HEAD, FRONTEND_HEAD, PAIR_HEAD, CLEAN_DIFF_HASH, "scenario-all-junit.xml", "sha256:abc123"]) {
     assert.ok(text.includes(fact), `certificate.txt carries ${fact}`);
   }
 });
@@ -685,6 +935,7 @@ test("composeRecord renders one record twice, and the page ends with the verdict
     feature: "two-agents",
     decision: { mode: "working-tree", localOnly: true, publishable: false },
     identities,
+    pair: PAIR(),
     tool: { commit: "0".repeat(40), branch: "main" },
     images: stampsFor(identities),
     scenario: { exit: 0, artifact: "artifacts/a/scenario-all-junit.xml", artifactSha256: "sha256:f", verdict: "the scenario's own runner exited 0" },

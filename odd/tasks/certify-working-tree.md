@@ -10,15 +10,27 @@ this feature adds two verbs and what they need, and nothing else.
 ## Specs
 
 S1. THE SUBJECT IS A TREE IDENTITY, NOT A COMMIT. For each component (backend, frontend) resolve and
-record: `head` (SHA), `branch` (or `detached`), `dirty` (bool), `diffHash`, `untracked` (count).
+record: `head` (SHA), `branch` (or `detached`), `dirty` (bool), `diffHash`, `untracked` (count) and
+`untrackedDigest`.
 `diffHash` is a stable 16-HEX PREFIX of the sha256 of the tracked diff against HEAD — the existing
 `trackedDiffHash()` primitive of `scripts/repositories.mjs`, unchanged and reused, and `citation`
 compares exactly that value. It is a prefix rather than 64 hex characters because the images are
 already labelled with it at build time (`testenv.stamp.diff`), so the record and the stamp say the same
 string; nobody should read the record expecting a full-length sha256.
+`untrackedDigest` binds the CONTENT of the untracked paths, not only their number: a sha256 over the
+SORTED (path, git blob sha) pairs of what `git ls-files --others --exclude-standard -z` lists, each
+file hashed through git's own `git hash-object`, written `sha256:<64 hex>`. Full length and not a
+16-hex prefix, because no image label carries this value — the truncation above exists so the record
+and the stamp say one string, and that reason does not apply here. `untracked` stays beside it as the
+COUNT, for a human reader. An EMPTY untracked set has a DEFINED constant digest
+(`CLEAN_UNTRACKED_DIGEST`, the sha256 of empty bytes), so a clean tree's identity is stable and
+comparable. Because the listing is git's own, `.gitignore`d paths — `artifacts/`, `node_modules/`,
+`workdir/` — can never enter the identity; and a path git cannot hand back as a path (a filename with
+a line break) is REFUSED BY NAME rather than mis-hashed, because the count and the digest are read
+from two listings and a name one of them mangles would make them describe different sets.
 Two components = two identities. A committed tree and an uncommitted one are then both describable,
-and two DIFFERENT uncommitted states are distinguishable — which is exactly what the two-agent case
-needs.
+and two DIFFERENT uncommitted states are distinguishable — including an edit to a file that is
+already untracked, which is exactly the state the two-agent case is in.
 
 S2. THE IMAGE IS STAMPED WITH THAT IDENTITY. Every image the run builds carries the
 `(head, diffHash)` it was built from. `certify` READS the stamp and REFUSES (exit 1, naming
@@ -37,11 +49,13 @@ S3. TWO MODES, AND THE RECORD SAYS WHICH IT IS.
      and "say it again differently" is the wrong answer. Misuse is a MALFORMED invocation (an
      unusable `--feature`, an unknown flag) and exits 2 with nothing started. The verdict names the
      component whose tree is dirty and the `--working-tree` flag that would describe it honestly.
-  d. UNCOMMITTED IS `dirty` OR `untracked > 0`. A component with no tracked change and one or more
+  d. UNCOMMITTED IS `dirty` OR ANY UNTRACKED BYTES. A component with no tracked change and one or more
      untracked paths is uncommitted too: an untracked file is bytes the build reads that no commit
      carries, so mode (b) is required for it exactly as for a dirty tree, and the verdict names the
-     untracked count beside the tracked one. S1's separate `untracked` field is what makes this
-     legible instead of silent — it is the number the decision reads and the number the record shows.
+     untracked count beside the tracked one. The decision reads `untrackedDigest` and not the count,
+     because a count can sit at 1 forever while the file behind it is edited and those new bytes
+     would then be certified as committed; the count stays in the sentence because it is the number a
+     human can check with `git status`.
 
 S4. THE RECORD lives in the PAIR repository at `evidence/<feature>/certificate.json` and
 `certificate.txt` — the pair owns its records. It carries: the two identities, the core's own
@@ -53,16 +67,29 @@ second copy of a pair path in the core is a defect. `--feature` is validated as 
 S5. `citation --certificate <path>` decides whether the record may be cited TODAY, and refuses,
 naming the reason, when:
   a. the verdict is not CERTIFIED;
-  b. the given `--sha256` does not match the file's bytes;
-  c. the record's `tool.commit` is not an ancestor of the core's HEAD (machinery moved);
+  b. the given `--sha256` does not match the file's bytes. The `sha256:` prefix is OPTIONAL and is
+     normalised before the comparison, so a bare 64-hex value is the same claim as the prefixed one;
+     a real mismatch prints the value given and the file's own hash, in a shape that cannot be read as
+     one string printed twice;
+  c. the record's `tool.commit` is not EQUAL to the core's HEAD (machinery moved). EQUALITY, and not
+     ancestry: under an ancestry rule a later commit that REWRITES what the machinery does leaves
+     every earlier record citable, and this repository was shut down once for a certificate outliving
+     the machinery that produced it. The check is one equality and one refusal naming both shas — the
+     record was written by THIS machinery at that sha, the machinery here is now a DIFFERENT sha, and
+     a record cannot outlive the code that produced it. No "these paths changed" analysis: that would
+     be an opinion about change instead of a fact about identity;
   d. for a `LOCAL-ONLY` record, the components' CURRENT tree identities no longer match the ones
      recorded (the bytes moved, so the record describes something that no longer exists).
 A `LOCAL-ONLY` record is citable ONLY when the human passes `--local-only` in the same act; that
-flag is theirs to give, never the tool's to add.
+flag is theirs to give, never the tool's to add. S15 adds the pair to what is compared, and states
+which of the two modes compares what.
 
-S6. `notCovered`, WRITTEN HONESTLY AND SHORT. This certificate proves that THESE bytes of two
-components brought the stack up and passed the one scenario. It does NOT prove the components' own
-suites, their contracts, a browser flow, or anything about a real vendor.
+S6. `notCovered`, WRITTEN HONESTLY AND SHORT. This certificate proves that THESE bytes of THREE trees
+— backend, frontend and pair — brought the stack up and passed the one scenario. It does NOT prove
+the components' own suites, their contracts, a browser flow, or anything about a real vendor. The
+consequence of the third tree is stated as its own entry (`three-trees`), because a reader who counts
+two trees will read the record as narrower than it is: it describes THREE, and says nothing about what
+the products' own suites would have said.
 
 S7. SURFACE. `certify` and `citation` become two more verbs in `scripts/cli.mjs` (command list,
 flags, help page) plus their scripts; the Makefile recipes they call; stamping in whatever builds the
@@ -112,10 +139,17 @@ unit that makes them false, so a reader cannot hold the doc and the program apar
   Files: `AGENTS.md`, `README.md`, `scripts/cli.mjs` header, `Makefile` header. Commit: pending close-out.
 - [x] T4 — THE LIVE PROOF (the gate), both modes, in the order of S13. Route: gentle-ai-worker (it must
   make and revert the deliberate product edits). No commit of its own: the evidence is the verdict and
-  the head it verified, `3124a3751c8f7e9c8528bf3422315a4a8339fca0` (see L12).
+  the head it verified, `f7ee77232bf3e7cef5c7724223d643d8ea276f61` (see L14; L12 is the superseded
+  pre-rebase smoke run and its records were displaced by it).
   Commit: pending close-out.
-- [ ] T5 — close-out: Commit cells, the verifier verdict, the final `## Log` entry.
+- [x] T5 — close-out: Commit cells, the verifier verdict, the final `## Log` entry.
   Route: gentle-ai-worker + ship. Commit: pending close-out.
+  Closed by the unit recorded in L15 (D1 `untrackedDigest`, D2 equality, D3 the pair as a third
+  identity, the schema bump to v2, the `--sha256` prefix fix and the three-trees prose). Evidence:
+  `node --test scripts/certify.test.mjs scripts/citation.test.mjs scripts/surface-sentences.test.mjs`
+  → 65 tests, 65 pass, 0 fail, exit 0; `node --test scenarios/lib/lane.population.test.mjs` with
+  `TESTENV_PACK` → 6/6, exit 0; the RED probe against base `f7ee772` → 7 tests, 0 pass, 7 fail and
+  the same probe against this tree → 7/7, exit 0.
 
 S13 (the proof order, verbatim from the assignment):
   a. DIRTY: make a harmless uncommitted edit in each component, run
@@ -140,6 +174,37 @@ S14. THE DISPLACEMENT IS AN ACT. A `certify` that would displace an existing
 write — so the displacement is a record instead of a side effect. A record whose bytes are exactly what
 this run would write is a no-op and needs no flag; a same-subject re-run does need `--replace`, and
 that is the intended cost of not losing a record silently.
+
+S15. THE PAIR IS A THIRD IDENTITY, AND THE RECORD SAYS SO.
+  a. The case file lives in the pair now and the case is what the certificate ASSERTS, so the pair is
+     part of the subject: `certify` records a THIRD identity named `pair`, resolved through
+     `scripts/pack.mjs`'s `resolvePairRoot()` joined onto this repository's root, in the shape a
+     component is recorded in — `head`, `branch` (or `detached`), `dirty`, `changed`, `diffHash`,
+     `untracked`, `untrackedDigest`. It is a top-level `pair` field and not a third element of
+     `components`, because `components` is the two trees whose drift check is LOCAL-ONLY-only and the
+     pair is compared in both modes: one array could not state either rule.
+  b. THE PAIR'S OWN RECORD OUTPUT IS EXCLUDED FROM ITS IDENTITY. The tool writes
+     `evidence/<feature>/` INTO the pair, so if those bytes counted, writing record #2 would
+     invalidate record #1 and every feature would poison the next one. `evidence/` is therefore left
+     out of the pair's untracked listing, its tracked diff and its changed paths, and the exclusion is
+     stated in the record's own prose under the pair's line, because a reader will ask why the
+     identity ignores a directory they can see.
+  c. `citation` compares the pair's identity in BOTH modes, not only for a LOCAL-ONLY record: a
+     component's commits are immutable and still exist wherever the working trees went, but the pair
+     is where the ASSERTION lives, so a citation has to know the case has not moved. Component drift
+     stays LOCAL-ONLY-only, exactly as it was. That asymmetry has one reason: components are commits,
+     the pair is the assertion.
+  d. THE SCHEMA ID IS `testenv/certificate/v2`, because the subject gained a third tree. A v1 record
+     is REFUSED by `citation` with ONE sentence saying what changed (the subject gained a third tree)
+     and what to do (re-certify), and is never silently compared against three trees. The pair's two
+     v1 records from the previous run are left where they are: they are now refused, and the live
+     proofs displace them with `--replace`.
+  e. `notCovered` gains a SIXTH entry, `three-trees`, and keeps the five ids before it: "this
+     certificate describes THREE trees — backend, frontend and pair — and says nothing about what the
+     products' own suites would have said".
+  f. THE COST IS STATED RATHER THAN HIDDEN: a PUBLISHABLE record now stops being citable when the
+     pair moves, so it must be re-certified. That is what binding the assertion costs, and an
+     unbound assertion was the alternative.
 
 ## Log
 
@@ -815,3 +880,321 @@ unit: item 3 (the `certify` exit-2 boundary for a missing `--feature` is a CLI c
 already script against, and the merged `scenario` surface is the case-discovery contract the pair
 consumes) and item 6 (the merge's resolutions are prose in two files and a table, so the counterweight
 is the four suites plus the three pages captured above).
+
+L14 — T4 RE-RUN, ON THE POST-REBASE BRANCH, AS THE DELIVERABLE. Every measurement in this entry was
+taken fresh at head `f7ee77232bf3e7cef5c7724223d643d8ea276f61` (`initial` = `9109ad3`); NOTHING from L12
+was reused, and L12's two records were DISPLACED by this run's records, so L12's evidence is history
+rather than a citation. Every `./bin/testenv` invocation carried
+`TESTENV_PACK=/home/urgosxd/Desktop/ofk/pairs/llmwiki-agentdoc` (S10).
+PRODUCTS at the end, exactly as found: backend `d5173379e8be41eb2ea8055755f735b78e8e915b` detached and
+CLEAN, frontend `eb5a430c5dcd68713ef4dcd4f37d42cf91194cb5` on `main` and CLEAN; `git status --short`
+EMPTY in both; reflogs unchanged (`… moving from main to d5173379…` 2026-12-12 and
+`… moving from d5173379… to main` 2026-12-12), so no branch moved. No commit, no `git add`, no `git
+stash` was run anywhere in this unit.
+THE TWO EDITS (proof a), one line each, inside each build context, reverted verbatim:
+`packages/wiki/src/dimensions/index.ts` (backend; inside `COPY packages ./packages`, bundled by `tsup`)
+and `web/src/main.tsx` (frontend; the `web/` context and its `COPY src ./src`) each received
+`// testenv T4 working-tree proof: one harmless uncommitted line, reverted before the clean run.`
+NO ENVIRONMENT REPAIR WAS NEEDED THIS TIME, and that is measured rather than assumed: `frontend_test`
+was already present in the persisted `testenv_agentdoc-pgdata` volume
+(`psql -tAc "select datname from pg_database"` → `frontend_test`, `harness_test`, `postgres`,
+`template0`, `template1`), the lane was already up and healthy, and no step failed for a missing
+container or database. L12's one-line `CREATE DATABASE` is what put it there; nothing was created now.
+PROOF a — the dirty run, and the DISPLACEMENT measured live for the first time.
+  * `./bin/testenv certify --feature two-agents --working-tree` (NO `--replace`, while the pair still
+    held the superseded record) → **exit 1**, and it stopped at `plan` before building anything:
+    `certify: evidence/two-agents/certificate.json already exists with sha256
+    sha256:1ebbf42544792041bc1430e642fb2f0f24d97be492607b9951a38bde547ba10c and this run would write
+    sha256 sha256:c3b88f4fb4786eca4bc5659b0aa0936302ad83e5e45054001577b9739cc33982 — pass --replace to
+    displace it, because a displaced record must be an act and not a side effect`. S14 is therefore
+    MEASURED end to end through the only entry point, and the first sha256 it prints is the one
+    `sha256sum` gives for the file on disk. The CLI's closing sentence is honest about the code:
+    `That is exit 1, not 2: your input was valid and the recipe ran.`
+  * `./bin/testenv certify --feature two-agents --working-tree --replace` → **exit 0**:
+    `certify: verdict CERTIFIED — mode working-tree (LOCAL-ONLY), publishable: false`, record
+    `sha256:9523a77bde523325e16bfc777f20ee0323670f5c037f4cf70daf7b63839af4e7`, both identities
+    `dirty: true changed: 1 untracked: 0`, backend `diffHash sha256:3624519a527cb257`, frontend
+    `diffHash sha256:f5805caf63f1e1c3`. It BUILT, STARTED, health-checked, ran the PAIR's case and
+    recorded: the lane printed `cases=/home/urgosxd/Desktop/ofk/pairs/llmwiki-agentdoc/scenarios (the
+    PAIR's scenarios/ — exists and holds 1 case file(s))` and the runner passed 3/3, with the report at
+    the CORE's `artifacts/20261214T200737Z/scenario-all-junit.xml` — the case is discovered in the pair
+    and the evidence still lands in this run's artifact directory, which is what L13 predicted.
+  * Independent of the tool's prose: `docker image inspect --format '{{index .Config.Labels …}}'` gives
+    `testenv/llmwiki:local → backend head=d5173379… diff=sha256:3624519a527cb257`,
+    `testenv/agentdoc-server:local` AND `testenv/agentdoc-web:local → frontend head=eb5a430c…
+    diff=sha256:f5805caf63f1e1c3`; both EQUAL the record's `diffHash` for that component.
+    `testenv/provider-stub:local` carries `diff=sha256:e3b0c44298fc1c14` and `stamps` reports
+    `ignored: provider-stub (not a component this manifest declares)`. `docker ps -a`: the six lane
+    containers Up (healthy) and `migrate-llmwiki Exited (0)`. `sha256sum` of the artifact =
+    `07491d45e007e9b2c8258ef8fc73fc805f2bbcec9b14b52fb0ab9c4daa0eccbb`, equal to the record's
+    `artifactSha256`.
+  * IMPERFECTION, STATED PLAINLY: BOTH records' `images[]` list `testenv/llmwiki:local` TWICE, because
+    `llmwiki` and `migrate-llmwiki` are two services rendering one image tag. The facts are right and the
+    array is redundant; `certificate.txt` prints the same line twice for the same reason.
+PROOF b — citation decides TODAY (record `9523a77b…`): no flag → **exit 1** `PASS 1..4` then `REFUSED 5.`
+quoting the record's own reason and stating whose flag it is; RIGHT `--sha256 sha256:9523a77b…` →
+**exit 1**, `PASS 2` now a match, same `REFUSED 5.`; WRONG `--sha256 sha256:deadbeef…` → **exit 1**,
+`REFUSED 2.` naming both values; `--local-only` → **exit 0**, `PASS 1..6`, `citation: CITABLE`. Then ONE
+byte in ONE component (`sed` on frontend `web/src/main.tsx`: `one harmless` → `One harmless`) →
+`--local-only` → **exit 1**, `REFUSED 6. frontend: diffHash was sha256:f5805caf63f1e1c3 in the record
+and is now sha256:db7ec109bcc4828d`, and the refusal names NO OTHER COMPONENT — a read-only
+`node scripts/repositories.mjs provenance` in the same state shows `backend … diff=sha256:3624519a527cb257`
+(the recorded value, unmoved) against `frontend … diff=sha256:db7ec109bcc4828d`, so the one-byte drift is
+attributed to exactly the component that moved.
+PROOF c — revert and the subject is gone. Both reverted with exactly
+`git -C <component> checkout -- <one file>` (exit 0 each); both `git status --short` EMPTY; backend
+`d5173379…` detached, frontend `eb5a430c…` on `main`; no branch moved. `citation --local-only` on the
+LOCAL-ONLY record → **exit 1**, `PASS 1..5` then `REFUSED 6. backend: diffHash was sha256:3624519a527cb257
+in the record and is now sha256:e3b0c44298fc1c14; frontend: diffHash was sha256:f5805caf63f1e1c3 in the
+record and is now sha256:e3b0c44298fc1c14 — a LOCAL-ONLY record describes bytes nobody else can
+reproduce, so it stops being citable the moment those bytes move`. THE HUMAN'S OWN FLAG CANNOT MAKE IT
+CITABLE ONCE THE BYTES ARE GONE, which is the whole feature.
+PROOF d — the clean run and the machinery rule in both halves.
+  * `./bin/testenv certify --feature two-agents-clean --replace` → **exit 0**, `mode committed`,
+    `publishable: true`, both `diffHash sha256:e3b0c44298fc1c14`, both `dirty: false`, record
+    `sha256:e0b00e9c22ad4726b58a135d3d0295756d23c4f1e8a53e0b1b27bc83127b24d1`, scenario exit 0 with
+    artifact `artifacts/20261214T200914Z/scenario-all-junit.xml`
+    (`sha256:39ec5da6492e8bfd62e3403708e89525d1b0933af788bca5bfd578d54d9f3738`, equal to the record's).
+    Re-read labels AFTER that run: all three component images now carry
+    `diff=sha256:e3b0c44298fc1c14` with the two component HEADs — the stamps match the CLEAN identity,
+    and the identical `diffHash` for two clean trees is the empty-diff hash, not a shared identity.
+  * `citation` on the clean record → **exit 0**, `PASS 1..6`, `citation: CITABLE`, no extra flag.
+  * 13a: **no descendant of the record's `tool.commit` exists** (`f7ee772` is the branch tip) and this
+    unit may not create one, so HEAD was detached AT the record's own `tool.commit`
+    (`git checkout --detach f7ee772…`, exit 0) — `git merge-base --is-ancestor f7ee772 HEAD` → YES by
+    construction. `citation … two-agents-clean` → **exit 0, CITABLE, IT DID NOT REFUSE**, which is the
+    honest answer under an ancestry rule.
+  * 13b: verified BEFORE relying on it — `git cat-file -e b5bc442:scripts/citation.mjs` → present, and
+    `git merge-base --is-ancestor f7ee772… b5bc442` → **NO**. Detached at `b5bc442`, then `citation` →
+    **exit 1**, `PASS 1..3` then `REFUSED 4. the record's tool.commit f7ee77232bf3e7cef5c7724223d643d8e
+    a276f61 is not an ancestor of this HEAD b5bc4424852c8caec3f4ea8616478d2b9247cd47 …: the machinery
+    that produced this record is not the machinery at HEAD, so machinery moved and what it measured
+    cannot be re-derived here`. IT REFUSED.
+  * 13c restore: `git checkout feat/certify-working-tree` → **exit 0**, HEAD back at
+    `f7ee77232bf3e7cef5c7724223d643d8ea276f61`, `git status --short` EMPTY. 13d: NO commit was made —
+    `git log --oneline -3` still starts at `f7ee772`, and this unit never ran `git commit` here.
+  WHICH HALF REFUSED, stated so the record cannot claim a check it does not perform: **13b refused;
+  13a did not.**
+PROOF e — four pages, each **exit 0**: `./bin/testenv --help` (ONE sentence naming five verbs, five verb
+lines in order, and `certify … --feature <name>` shown as BARE in its usage line because it is required);
+`./bin/testenv scenario --help` (the pair discovery, `TESTENV_LANE` handed absolutely, the three exit-2
+refusals for a pair with no/empty/unreadable `scenarios/`, and "it does not start the stack");
+`certify --help` and `citation --help` (below). `certify` guarantees a RECORD of these two tree identities
+plus the image stamps and the scenario's artifact, and explicitly does NOT prove the components' suites,
+their contracts, a browser flow or a real vendor, does not judge whether a change may merge, never
+rebuilds or re-stamps an image, and never touches the network or a product checkout. `citation` guarantees
+a TODAY verdict from six named ordered checks with the PASS lines kept above a refusal, and explicitly
+does NOT re-run the scenario, does not re-read the images, does not judge the change, and does not compare
+a publishable record with today's trees.
+  THE IMPERFECTION L12 RECORDED IS FIXED HERE, and it is worth saying because a stale note would hide it:
+  `certify --help`'s exit-code block used to read `1 the recipe failed …` and now states its own block —
+  `0 CERTIFIED …`, `1 NOT CERTIFIED, or a REFUSAL about the SUBJECT: a dirty tree without --working-tree,
+  an image that cannot prove it came from these bytes, no scenario report this run, an existing record
+  without --replace — the sentence names which, and the record is still written for a red scenario`,
+  `2 misuse: --feature absent or unusable …`. It now matches the sentences the verb actually prints.
+NOT EXERCISED IN THIS RUN, named so nothing here is read as more than it is: S2's stamp-MISMATCH refusal
+and its two-distinct-stamps variant (structurally unreachable through `./bin/testenv`, because `up
+--build` re-stamps before `stamps` reads, and S9 forbids driving the phase directly); S3(d)'s
+untracked-only case (it needs an untracked file and a deletion to clean up, and this unit may run no
+deletion); the `certify` without `--feature` exit-2 path and the `RUN_ID`-threaded artifact agreement
+(both measured in L13 against this same head, and neither's code moved since); `S14`'s byte-identical
+no-op branch (the displacement refusal was measured; the no-op half needs a second identical run, which
+would need another `--replace`-free invocation against an unchanged tree and was not asked for).
+NO STEP FAILED for environment reasons, no container or database was missing, and nothing was repaired.
+COMMANDS AS RUN, with exit codes, in order (every `./bin/testenv` one with `TESTENV_PACK` exported):
+`git status/rev-parse/branch` on the four repositories (0) · `docker ps -a` and
+`psql -tAc "select datname …"` (0) · the two one-line appends (0) · `git status --short` +
+`git diff --stat` in both products (0) · `sha256sum` of the superseded record (0) ·
+`./bin/testenv certify --feature two-agents --working-tree` (**1**, the displacement refusal) ·
+`./bin/testenv certify --feature two-agents --working-tree --replace` (0) ·
+`docker image inspect` ×4 (0) · `docker ps -a` (0) · `sha256sum` of the artifact (0) ·
+`./bin/testenv citation` no flag (1) · right `--sha256` (1) · wrong `--sha256` (1) · `--local-only` (0) ·
+one-byte `sed -i` (0) · `citation --local-only` (1) · `node scripts/repositories.mjs provenance` (1 —
+`FAIL frontend: require_clean is true`, read-only, see below) · `git checkout --` ×2 (0) ·
+`citation --local-only` (1) · `./bin/testenv certify --feature two-agents-clean --replace` (0) ·
+`docker image inspect` ×3 (0) · `sha256sum` of the artifact (0) · `docker ps` (0) ·
+`citation` on the clean record (0) · `git rev-list`/`cat-file`/`merge-base --is-ancestor` probes (0/1 as
+expected) · `git checkout --detach f7ee772…` (0) · `citation` (0) · `git checkout --detach b5bc442` (0) ·
+`citation` (1) · `git checkout feat/certify-working-tree` (0) · `--help`, `scenario --help`,
+`certify --help`, `citation --help` (0,0,0,0) · final state reads on the four repositories (0).
+Scratch logs live in `/tmp/t4-proof2/` (outside every repository); no scratch path is in any worktree.
+FINAL STATE: core `f7ee772` on `feat/certify-working-tree` with ONLY this document modified, and
+`git log --oneline initial..HEAD` printing exactly `f7ee772`, `24dc490`, `c2a96a6`, `b5bc442`, `243e3bb`;
+pair HEAD `aca520b6c33c8ec6d7f307b19105dbeaaea3b03e` with `?? evidence/` as the whole of its status and
+exactly two feature directories, each holding a `certificate.json` + `certificate.txt` pair
+(`two-agents` → `9523a77b…`, `two-agents-clean` → `e0b00e9c…`, both unchanged after every citation read,
+which is the "it writes nothing" promise measured again).
+ONE FINDING THAT SURVIVES THIS RUN, unmet and outside T4's edit surface: `node scripts/repositories.mjs
+provenance` exits **1** while the frontend is deliberately dirty, because the pair's manifest declares
+`require_clean: true` for it. `certify --working-tree` — the verb built for exactly that state (S3b, S11)
+— is unaffected, so `provenance` says "this run may not proceed" about the very subject `certify` exists
+to certify. Proposed, not done: say so in `provenance`'s own output, or declare `require_clean: false`
+for the frontend as the backend already does.
+
+L15 — T5 CLOSED: THE THREE HOLES, AND WHAT CLOSING THEM COST. One work unit, NOT committed; every number
+below was observed in this session at head `f7ee77232bf3e7cef5c7724223d643d8ea276f61` (`initial` =
+`9109ad3`), and every `./bin/testenv` invocation carried
+`TESTENV_PACK=/home/urgosxd/Desktop/ofk/pairs/llmwiki-agentdoc` (S10).
+STEP 0, FIRST, BECAUSE THE BRANCH WAS DETACHED. An earlier verification had copied this worktree as a
+"sandbox"; a worktree's `.git` is a FILE pointing at the live gitdir, so its git commands moved THIS
+worktree's HEAD, and a `reset --mixed` re-pointed HEAD and the index while leaving HEAD DETACHED at
+`f7ee772`. Measured BEFORE the repair: `git rev-parse HEAD` → `f7ee772…f61`, `git branch --show-current`
+→ EMPTY, `git status --short` → exactly ` M odd/tasks/certify-working-tree.md`. Those three held, so the
+authorized `git checkout feat/certify-working-tree` ran (exit 0); afterwards the same three read
+`f7ee772…f61`, `feat/certify-working-tree`, ` M odd/tasks/certify-working-tree.md`. Nothing else was
+repaired, and no second repair was attempted.
+D1 — THE IDENTITY BINDS THE CONTENT OF UNTRACKED PATHS. `scripts/repositories.mjs`'s `treeIdentity()`
+returns `untrackedDigest`: `sha256:<64 hex>` over the SORTED (path, git blob sha) pairs of
+`git ls-files --others --exclude-standard -z`, each file hashed through git's own `git hash-object`. The
+count stays beside it for a human reader; `dirty`, `changed`, `changedPaths`, `diffHash` and `untracked`
+keep their semantics. An empty set answers the new `CLEAN_UNTRACKED_DIGEST` (the sha256 of empty bytes,
+`sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`), which is why a clean tree's
+identity is stable and comparable. `.gitignore`d paths never enter it, so `artifacts/`, `node_modules/`
+and `workdir/` cannot; and a path with a line break is REFUSED BY NAME rather than mis-hashed, because
+the count and the digest are read from two listings and a name one of them mangles would make the two
+halves describe different sets. It is FULL 64 hex and not a 16-hex prefix: the prefix exists so the
+record and the `testenv.stamp.diff` label say one string, and nothing labels an image with this value —
+the reason is written where the choice is. `decideMode()` now reads the DIGEST and not only the count (a
+count can sit at 1 while the file behind it is edited, and those new bytes would otherwise be certified
+as committed); the count stays in the verb's sentence. THREE REAL VALUES, taken this session: clean
+`sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`; one untracked `notes.txt` =
+`first bytes\n` → `sha256:13854a0219e44017695afbbcdb2770f29d999b398dfb1e87094a0396f5ec1ae0`; the SAME path
+rewritten to `completely different bytes\n` → `sha256:5174fa2b52efd91d543a4ef67293aa352ca3ce1581a9dde4a676120c82dfed08`,
+with `untracked` 1 → 1 and `diffHash` `sha256:e3b0c44298fc1c14` → unchanged. That third pair is the case a
+count cannot see, and it is now a committed test on a scratch repository.
+D2 — THE MACHINERY RULE IS EQUALITY. `scripts/citation.mjs`'s check 4 refuses unless `record.tool.commit`
+EQUALS this core's HEAD. `ancestryOf()` became `machineryOf()`: no `merge-base`, and no page or code line
+calls the rule an ancestry rule. The word SURVIVES only where it names the rule that was REPLACED — this
+entry's own reason sentence, `citation.mjs`'s docblock, the citation page's "an ancestry rule would let a
+later commit …", and the scratch-repository case whose POINT is that contrast (the corrected wording is in
+the Round-2 addendum at the end of this entry). The refusal, verbatim: "the record was written by THIS machinery at <sha>,
+and the machinery here is now a DIFFERENT sha, <head> (<detail>): a record cannot outlive the code that
+produced it, so this one may not be cited here". The sha guard still runs BEFORE git, still reports
+`(not read)` for a value it never read, and the injection case still proves it. The reason is in the code
+and on the page: under an ancestry rule a later commit that rewrites what the machinery does leaves every
+earlier record citable, and this repository was shut down once for a certificate outliving the machinery
+that produced it. One equality, one refusal naming both shas — no "these paths changed" analysis, which
+would be an opinion about change instead of a fact about identity.
+D3 — THE PAIR IS THE THIRD TREE. `certify` records `pair` as a TOP-LEVEL field and not a third element of
+`components`, because `components` is the two trees whose drift check is LOCAL-ONLY-only while the pair is
+compared in BOTH modes: one array could not state either rule. It is resolved by `resolvePairRoot()`
+joined onto this root and recorded in a component's shape. `PAIR_EXCLUDED_PATHS = ["evidence"]` leaves the
+tool's own output out of the pair's untracked listing, tracked diff and changed paths — asserted in code,
+on the certify page, and in the record's own prose: "EXCLUDED from this identity: evidence/ — this tool
+writes this very record there, so if those bytes counted, writing record #2 would invalidate record #1 and
+every feature would poison the next". MEASURED ON THE LIVE PAIR: with the exclusion `head
+aca520b6c33c8ec6d7f307b19105dbeaaea3b03e`, branch `initial`, `dirty: false`, `changed: 0`, `untracked:
+0`, digest `sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`; WITHOUT it the same
+tree reports `untracked: 4` and `sha256:f31d758c3b133bea6571bfbbf28c3281894b7814d7aab56a8c5590c925d63c6d`
+(the two records and their two pages). Schema bumped to `testenv/certificate/v2`, because the subject
+gained a third tree; a v1 record is refused by ONE sentence that says what changed and what to do.
+`notCovered` gained `three-trees` as a SIXTH entry.
+THE PAIR'S TWO v1 RECORDS ARE STILL THERE, untouched — `evidence/two-agents/certificate.json` and
+`evidence/two-agents-clean/certificate.json` from L14 — and are now REFUSED rather than compared. Through
+the only entry point: `./bin/testenv citation --certificate …/evidence/two-agents/certificate.json` →
+**exit 1**, `REFUSED 1. … carries schema 'testenv/certificate/v1', and a testenv/certificate/v1 record
+describes TWO trees: this format's subject gained a THIRD tree (the pair, where the case and therefore the
+assertion live), so that record cannot be compared with three — re-certify the feature with this machinery
+to write a 'testenv/certificate/v2' record`, then `citation: REFUSED - …` and the CLI's `That is exit 1,
+not 2: your input was valid and the recipe ran.` Nothing was deleted and nothing hand-edited: the live
+proof run displaces them with `--replace`.
+THE TWO SMALLER FIXES. (1) `--sha256` accepts the BARE 64-hex value AND the `sha256:`-prefixed one: the
+prefix is normalised before the comparison, and a real mismatch prints the value given, the value it reads
+as, and the file's own hash. The old refusal printed ONE hash twice (`--sha256 <hex> does not match … whose
+sha256 is sha256:<hex>`) and the base probe reproduced that sentence verbatim. (2) `certify --help` and the
+record's prose both say the subject is THREE trees.
+RED, OBSERVED, BECAUSE THE BEHAVIOUR CHANGED. ONE probe file (`/tmp/odd-red/probe.test.mjs`, outside every
+repository, removed after the run) imports nothing the base does not export — the renamed rule is reached
+through a fallback — so a failure is a BEHAVIOUR failure and never a missing import. The same file ran in
+two copies of `scripts/`: `git archive f7ee772 scripts` → **7 tests, 0 pass, 7 fail, exit 1**; this working
+tree → **7 tests, 7 pass, 0 fail, exit 0**. The decisive base failures, quoted: P1 "the identity carries an
+untracked digest at all" (`'undefined' !== 'string'`); P2 a clean tree has no DEFINED digest to compare;
+P3 the pair's `untracked` 0 → 1 and its digest moving under the tool's own output; P4 "the format id moved
+with the subject" (the base `SCHEMA` was v1, so its own records were the current shape); P5 "the rule must
+be an EQUALITY, so this answer must be NO" on a HEAD one commit PAST the record's — with
+`merge-base --is-ancestor` asserted to SUCCEED first, so the fixture proves the old rule permitted it; P6 a
+publishable record whose pair moved answered `PASS 1..` and `CITATION`; P7 the self-contradictory check-2
+sentence above. GREEN, after: the same probe 7/7 and the suites —
+`node --test scripts/certify.test.mjs scripts/citation.test.mjs scripts/surface-sentences.test.mjs` →
+**65 tests, 65 pass, 0 fail, exit 0** (certify 31, citation 31, surface-sentences 3);
+`TESTENV_PACK=… node --test scenarios/lib/lane.population.test.mjs` → **6 tests, 6 pass, 0 fail, exit 0**.
+PRESERVE: the cases the change touched but was not asked to change still pass (the flag-table pin, the
+CLI's 1-vs-2 line, the displacement pair and its untouched bytes, the artifact finder, `up`/`scenario`/
+`down` parsing), and the differential probe above is the same check for the shared helpers: it compares
+the identity and the citation helpers on BOTH trees, field by field, instead of trusting one run.
+ONE ENVIRONMENTAL FACT, REPORTED AS FOUND RATHER THAN AS EXPECTED: `node scripts/repositories.mjs
+provenance` (with `TESTENV_PACK`) exited **0** this time, `provenance: OK — 2 component(s) match the
+manifest in working-tree mode`, because the frontend is CLEAN right now (both products at
+`d5173379…` detached and `eb5a430c…` on `main`, `dirty=no changed=0 untracked=0`). The standing finding
+L14 recorded — it exits 1 while the frontend is deliberately dirty by manifest — is a fact about that
+dirty state and not about this change; the block's TEXT is byte-identical to before, and the new
+`untrackedDigest` appears in the STRUCTURED view only (`provenance --json`), so a reader of the human
+block sees the same seven facts per component plus nothing.
+TWO INSTRUCTIONS COLLIDED WITH THE REQUIREMENTS, AND THE REQUIREMENTS WON — recorded because a reader of
+this feature's own limits list would otherwise find a lie inside it. (i) The assignment said to keep the
+five `notCovered` ids AND texts; D1 makes the fifth FALSE word for word (it said the identity binds only
+the presence and count of untracked paths, and that a record "stays citable" through an edit to an
+already-untracked file). The ID is kept — it is the stable contract — and the TEXT now states what IS
+bound (`untrackedDigest`: content, sorted path and blob-sha pairs) and what is still not (a file's MODE
+and timestamps). A limits list that states a closed hole is worse than no limits list at all. (ii) S3(d)
+said "the number the decision reads" was the count; D1's own sentence says the decision reads the digest,
+so that clause was amended rather than left contradicting the mode decision it describes. Nothing else
+outside S1/S5c/S15/S6 was rewritten, and no other `S#` changed meaning.
+RISK, stated rather than mitigated: item 3 (the record format is a contract others consume — v2 now, and
+"machinery moved" became stricter, so records that were citable yesterday are not today: the pair's own
+two records are the first casualties) and item 6 (a comparison that looks right and compares the wrong
+field is exactly the defect D1 and D3 remove). THE COST IS NAMED, NOT HIDDEN: a PUBLISHABLE record now
+stops being citable when the PAIR moves, so it must be re-certified — that is what binding the assertion
+costs, and an unbound assertion was the alternative. Counterweights taken: the base probe IS the green
+probe, one file, two trees; the `--sha256` sentence was read out of the base run instead of described;
+the pair's exclusion was measured on the LIVE pair (4 → 0) and not only on a fixture; and the record's
+prose was read from a written `certificate.txt`, not from the composer.
+
+ROUND 2, AFTER THE INDEPENDENT VERIFICATION (same work unit, still NOT committed). The verifier returned
+every D1/D2/D3 requirement met, nothing bypassable and no false sentence on the two verb pages, plus three
+advisories; two of them were sentences that were not true of the code, so they were FIXED rather than noted.
+  * THE AUDIT L15 ITSELF FAILED. Three comments in `scripts/citation.test.mjs` still called the equality
+    check "the ancestry check" (the docblock's injected-reader paragraph and the scratch-repository section
+    header). They now say what the code does — "the machinery check — an EQUALITY between the record's
+    `tool.commit` and this HEAD" — and the section header reads "the real machinery check (an EQUALITY with
+    this HEAD)", while the CASE keeps its contrast by name: "one commit later (an ancestry rule would have
+    permitted it)". `grep -rn 'ancestry\|ancestor' scripts/` now returns TEN hits, and every one is
+    legitimate: `citation.mjs:29-30` (the reason the equality replaced it), `cli.mjs:197` (the same reason on
+    the page), `citation.test.mjs:31/622/648` (the contrast the case exists to prove), `citation.test.mjs:639`
+    and `:647` (the literal git command `merge-base --is-ancestor` that the case RUNS to prove the old rule
+    would have said YES), `citation.test.mjs:652` ("though it is an ancestor of it" — a fact about the
+    fixture's history), and `citation.test.mjs:768` (an assertion that the PAGE never calls the rule
+    ancestry). No stale name is left, and the claim in D2 above is corrected here rather than left standing.
+  * A FALSE JUSTIFICATION, CORRECTED IN `scripts/repositories.mjs`. `untrackedDigestOf`'s docblock said the
+    COUNT "is read from the newline-separated listing" while the code reads the SAME `-z` listing for both
+    (`untrackedPaths(dir, excludePaths).length`). The docblock now says exactly that — one listing, one set
+    — and states why the refuse-by-name rule SURVIVES anyway: the identity also publishes `changedPaths`
+    from newline-separated `git status --porcelain` and prints paths as lines in the record's page, so a name
+    with a line break would be ambiguous THERE while exact in these two fields. The refusal is about the
+    identity's other outputs, not about git's ability to carry the path, and the comment now says so.
+  * UPPERCASE HEX. `normalizeSha256` lowercases the hex as well as accepting the optional prefix, because a
+    sha256 is a hex value and its case does not change it: `--sha256 1BC38700…` was refused as a mismatch
+    against the same value in lowercase. The refusal sentence now says "(the `sha256:` prefix is optional
+    and the hex case is ignored)", and the PASS line repeats it whenever the value had to be normalised. The
+    citation PAGE was deliberately left byte-identical (its own line, "with the `sha256:` prefix optional
+    and normalised first", is still true and `scripts/cli.mjs` has the same diffstat as round 1), because
+    round 2's job on the page was to confirm it did not move.
+  * THE TWO REGRESSION CASES THE VERIFIER HANDED BACK are committed tests now, in exactly the assertions it
+    measured: the line-break path is refused BY NAME (the sentence starts with the component and carries the
+    JSON-quoted `"bad\\nname.txt"`, the same tree identifies once the path is removed, and the case asserts
+    FIRST that git's `-z` listing DOES carry it — so the refusal is the identity's); and the COUNT and the
+    DIGEST describe ONE set — the case reads git's own `-z` listing minus `excludePaths` independently,
+    asserts the count is that listing's length, RECOMPUTES the digest from the same (path, blob-sha) pairs,
+    then shows a file inside the excluded directory moving neither field and a file outside it moving both.
+    RED, observed on the base tree with the same probe (`git archive f7ee772 scripts`): **2 tests, 0 pass,
+    2 fail, exit 1** — at base the line-break path is silently counted as two paths and no digest exists.
+    GREEN on this tree: **2 of 2**, and the suites with the new cases:
+    `node --test scripts/certify.test.mjs` → **33 tests, 33 pass, 0 fail, exit 0**;
+    `node --test scripts/citation.test.mjs` → **31 tests, 31 pass, 0 fail, exit 0**;
+    `node --test scripts/surface-sentences.test.mjs` → **3 tests, 3 pass, 0 fail, exit 0**;
+    `TESTENV_PACK=… node --test scenarios/lib/lane.population.test.mjs` → **6 tests, 6 pass, 0 fail, exit 0**;
+    `./bin/testenv citation --certificate …/evidence/two-agents/certificate.json` → **exit 1**, the same v1
+    migration sentence; `./bin/testenv citation --help` → **exit 0**, 30 lines, EQUALS / BOTH modes / third
+    tree sentences unchanged. The uppercase change adds no new case of its own: it is asserted inside the
+    case that already owns the `--sha256` rule, four spellings (`<HEX>`, `SHA256:<HEX>`, `sha256:<HEX>`,
+    `SHa256:<hex>`), each exit 0 and each PASS 2 naming the ignored case.
