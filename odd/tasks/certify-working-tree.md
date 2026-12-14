@@ -1745,3 +1745,135 @@ round: `scripts/certify.mjs`'s only edit is `notCovered`'s `untracked-contents` 
 scoped to untracked paths) and `scripts/cli.mjs`'s only edit is the field-list sentence; `scripts/repositories.mjs`
 changed in its docblock only; `scripts/citation.mjs` is byte-identical to the version the verification passed.
 `git status --short` still shows exactly the seven authorized paths, and no commit was made.
+
+L19 — RE-CERTIFIED AT THE FINAL HEAD OVER v3, AND EVERY REFUSAL RE-MEASURED UNDER THE NEW CONTENT RULE.
+Taken fresh at `ce8eb7d2370a45f8c63eb50fc0e8974e81e37a72`; NOTHING is reused from L12, L14 or L16 — the two
+v2 records that were on disk at the start were **refused by schema and displaced with `--replace`**, and
+the pair's identity rule changed MEANING (`head` → `headTreeHash`), so no earlier verdict carries over.
+The core HEAD did not move: no commit, no `git add`, no `stash`, no branch operation anywhere, and the
+only write in this repository is this entry.
+THE EQUALITY RULE MAKES THE HEAD PART OF WHAT A RECORD NAMES, SO THIS ENTRY CANNOT PIN ITS OWN RECORDS.
+S5(c) compares a record's `tool.commit` with the core's HEAD by EQUALITY, so a record certified BEFORE the
+commit that lands this very paragraph would be refused by the rule it implements — that commit moves HEAD
+and retires both records on the spot. The delivered records are therefore RE-TAKEN with `--replace` at the
+head that CARRIES this entry, and the two runs recorded below are the MEASUREMENT those re-taken records
+reproduce, not the bytes of the delivered files. The delivered record hashes are reported in the delivery
+report rather than pinned in a document that would change them: a hash written here would be the hash of a
+record this file's own commit had already invalidated, and pinning it would make the document the one place
+the defect stays hidden. THE ORDERING THIS FEATURE FORCES ON ANY FUTURE USER, stated once because it will
+be met: certify AFTER the last commit, or the record is refused by the equality rule — that is the price of
+D2 and it is deliberate.
+EVERY `./bin/testenv` invocation carried `TESTENV_PACK=/home/urgosxd/Desktop/ofk/pairs/llmwiki-agentdoc`.
+PART A — THE WORKING-TREE (LOCAL-ONLY) RECORD IN THE REAL TWO-AGENT SHAPE. Backend: ONE tracked edit
+(`// testenv T4 working-tree proof: one harmless uncommitted line, reverted before the clean run.`
+appended to `packages/wiki/src/dimensions/index.ts`) — **dirty-by-tracked-edit**: `M`, 1 insertion,
+`dirty=yes changed=1 untracked=0`. Frontend: a NEW UNTRACKED FILE `web/PROOF-UNTRACKED.md`, two lines, and
+`git diff --stat` EMPTY — **uncommitted-by-untracked-path**: `dirty=no changed=0 untracked=1`, tracked
+`diffHash` at the clean constant. `./bin/testenv certify --feature two-agents --working-tree --replace` →
+**exit 0**, `mode working-tree (LOCAL-ONLY)`, `publishable: false`, schema **v3**, and a record whose sha256
+is reported in the DELIVERY REPORT rather than pinned here: the delivered LOCAL-ONLY record is RE-TAKEN at
+the head that carries this entry, so its bytes — and therefore its hash — differ from the ones measured here
+by construction, `tool.commit` being part of what a record names. The plan printed the frontend
+as `dirty=no changed=0 untracked=1 diffHash=sha256:e3b0c44298fc1c14` and the pair as the third tree
+`head=aca520b6c33c8ec6d7f307b19105dbeaaea3b03e branch=initial dirty=no changed=0 untracked=0
+diffHash=sha256:e3b0c44298fc1c14 (the THIRD tree; evidence/ excluded because this tool writes it)`; the
+stamps phase proved `testenv/llmwiki:local diff=sha256:3624519a527cb257` and
+`testenv/agentdoc-server:local diff=sha256:e3b0c44298fc1c14`, each equal to that component's recorded
+identity; the lane discovered and ran the PAIR's case 3/3 with the report at the CORE's
+`artifacts/20261214T213121Z/scenario-all-junit.xml` (`sha256:51174963855cee203bc8ddaa347be3ffcfd182f1cf385cde9cc0ce12b0a658f4`).
+WHAT THE v3 RECORD ADDS, read out of its own bytes: THREE trees (`components[backend, frontend]` + a
+top-level `pair`), `headTreeHash` on **all three** (backend `sha256:e616ba44…`, frontend `sha256:810089c8…`,
+pair `sha256:204bd952…`), the frontend's `untrackedDigest sha256:4767bd90…` — NON-clean while its
+`diffHash` IS the clean constant, which is the two-agent fact that a count could never show — and on the
+pair `head` beside `headInformational` ("INFORMATIONAL only … NEVER compared, because this tool publishes
+records INTO the pair — committing one moves that head — and a record must survive its own publication")
+plus `comparedFields: ["headTreeHash","diffHash","untracked","untrackedDigest"]`. The prose page prints the
+same two facts separately (`headTreeHash … what this record is compared on`, then `head: INFORMATIONAL
+only`) so no reader has to guess which of the two a citation read. `notCovered` still carries six ids,
+`three-trees` last, and `untracked-contents` now distinguishes the untracked case (mode/mtime unbound from
+`untrackedDigest`) from the committed one (`headTreeHash` is git's own listing and carries the mode).
+`citation --local-only` → **exit 0**, `citation: CITABLE`, and `PASS 6` prints both halves in one
+sentence: the three identities match **and** "the pair is compared by its CONTENT — headTreeHash,
+diffHash, the untracked count and untrackedDigest — and NOT by its head, because this tool publishes
+records INTO the pair: committing one moves that head, and a record must survive its own publication".
+PART B — THE BYTES GO AWAY AND THE RECORD STOPS BEING CITABLE. Backend `git checkout --
+packages/wiki/src/dimensions/index.ts` (exit 0) and the frontend's own proof file DELETED
+(`rm web/PROOF-UNTRACKED.md`, exit 0 — authorized for this proof only, because the file is this proof's
+own creation); both `git status --short` EMPTY, backend `d5173379e8be41eb2ea8055755f735b78e8e915b` detached,
+frontend `eb5a430c5dcd68713ef4dcd4f37d42cf91194cb5` on `main`. `citation --local-only` → **exit 1**,
+`REFUSED 6.` naming THREE moved fields at once (`backend: diffHash was sha256:3624519a527cb257 … now
+sha256:e3b0c44298fc1c14; frontend: untracked was 1 … now 0; frontend: untrackedDigest was
+sha256:4767bd90…6dff … now sha256:e3b0c442…b855`). EVEN THE HUMAN'S `--local-only` CANNOT MAKE IT CITABLE
+once the bytes it describes are gone — the claim is theirs to make, but a claim about bytes that no
+longer exist is simply false, and the tool says so.
+PART C — THE CLEAN (PUBLISHABLE) RECORD AT v3. `./bin/testenv certify --feature two-agents-clean
+--replace` → **exit 0**, `mode committed`, `publishable: true`, and a record whose sha256 is likewise
+reported in the delivery report (RE-TAKEN at the head that carries this entry, for the same reason: its
+`tool.commit` is part of its bytes); both components clean with
+identical `headTreeHash`es to the LOCAL-ONLY record (same bytes, different mode), pair clean,
+`headTreeHash sha256:204bd952…`, stamps phase proving `diff=sha256:e3b0c44298fc1c14` on both component
+images, scenario 3/3 with artifact `artifacts/20261214T213223Z/scenario-all-junit.xml`
+(`sha256:06e4d82c5fd56923309595d92ab4a0f1634d8a8c28e34c123a37c8ac46618389`). `citation` with NO flag →
+**exit 0**, `citation: CITABLE`, `PASS 6` stating that no component drift check applies in this mode while
+the PAIR is compared in both, and matching on `headTreeHash` + `diffHash` + `untracked` +
+`untrackedDigest`, with the same "head is printed and NEVER compared" clause.
+PART D — THE PAIR-AS-ASSERTION REFUSAL UNDER THE NEW CONTENT RULE. ONE byte changed inside a comment of
+the pair's tracked case file (`scenarios/frontend-ingest-agrees-with-backend.test.mjs`, `THE ONE SCENARIO.`
+→ `THE ONE SCENARIO!`), pair `git diff --stat` = `1 file changed, 1 insertion(+), 1 deletion(-)`,
+`M scenarios/…` beside `?? evidence/`. `citation` on the **PUBLISHABLE** record with **NO flag** →
+**exit 1**, and the field it names is
+`REFUSED 6. pair: diffHash was sha256:e3b0c44298fc1c14 in the record and is now sha256:f9204d74bf4946e9 —
+the pair is compared by its CONTENT … The pair is also compared in BOTH modes …`.
+WHY `diffHash` IS THE CORRECT FIELD, and why the other one matters just as much: the byte was
+**UNCOMMITTED**, so it lives in the pair's tracked DIFF and moves `diffHash` while `headTreeHash` — the
+CONTENT of HEAD (`scripts/repositories.mjs`'s `headTreeHash`, git's own listing of the non-excluded
+paths) — still matched, which is exactly why the refusal named one field and not the other. A
+**COMMITTED** byte would move `headTreeHash` instead and would NOT appear in `diffHash` at all: same case
+file, same assertion, two different facts, and the record binds both so that neither a commit nor an edit
+can slide past. Restored with `git checkout -- scenarios/frontend-ingest-agrees-with-backend.test.mjs`
+(exit 0); the pair's status went back to ONLY `?? evidence/`, HEAD still
+`aca520b6c33c8ec6d7f307b19105dbeaaea3b03e`, and the same citation returned **exit 0, CITABLE** — so the
+refusal was that byte and nothing else.
+WHAT THIS RUN DID NOT EXERCISE, named rather than implied: (1) the v2→v3 refusal path itself — the two v2
+records were on disk and were displaced with `--replace`, so the schema-mismatch sentence was not driven
+(an earlier unit measured the same class of refusal against v3's predecessor); (2) the **committed-byte**
+half of PART D — this unit may make no commit in the pair, so `headTreeHash` was shown to be unchanged by
+an uncommitted byte and its derivation read out of the module, not moved by a commit; (3) S2's
+stamp-MISMATCH refusal, still unreachable through `./bin/testenv` because `up --build` re-stamps before
+`stamps` reads; (4) S14's byte-identical no-op branch; (5) the check-4 machinery refusal, which needs a
+commit this unit may not make.
+STATE AT MEASUREMENT, and what a reader should expect AFTER this entry lands. At measurement time the core
+was `ce8eb7d2370a45f8c63eb50fc0e8974e81e37a72` on `feat/certify-working-tree` with this entry UNCOMMITTED,
+`git log --oneline initial..HEAD` printed eight commits (`ce8eb7d`, `1b79338`, `5fc3075`, `f7ee772`,
+`24dc490`, `c2a96a6`, `b5bc442`, `243e3bb`), and both records then carried `tool.commit ce8eb7d…` — that
+head and only that head, by equality. Committing this entry makes it NINE commits and a clean tree, and it
+retires both records on the spot, which is exactly why the delivered pair is re-taken at that newer head
+and its hashes live in the delivery report instead of here. What does NOT move with that commit, and is
+reported from this measurement: pair `aca520b6c33c8ec6d7f307b19105dbeaaea3b03e` with `?? evidence/` as the
+whole of its status; backend `d5173379…` detached CLEAN; frontend `eb5a430c…` on `main` CLEAN; main
+checkout `9109ad3` on `initial` CLEAN; and `evidence/` holding exactly two feature directories, each a
+`certificate.json` + `certificate.txt` pair (5394 / 5381 and 4644 / 4651 bytes as measured), BOTH schema
+`testenv/certificate/v3`, and both unchanged after every citation read (citation writes nothing).
+KNOWN GAP, RE-OBSERVED AND NOT FIXED HERE (reported in L16 and still true): after the clean run the tags
+`testenv/agentdoc-server:local` / `:web:local` carry the clean stamps and the ids the record names, but the
+RUNNING `server`/`web` containers were not recreated (`docker compose up -d --build` printed "Running", and
+their uptime predates both runs); `llmwiki` WAS recreated. The frontend identity is identical in both runs
+(clean tree, and `web/Dockerfile` copies only manifests/`tsconfig`/`vite.config.ts`/`index.html`/`src`, so
+the untracked proof file never entered an image), so no measured fact here is false — but `certify` reads
+IMAGE LABELS, never the running container's image id, and the `up` page's "the process that starts is the
+code in the checkout" remains optimistic for a service compose declines to recreate.
+SECOND IMPERFECTION, STILL TRUE: both v3 records' `images[]` list `testenv/llmwiki:local` twice
+(`llmwiki` and `migrate-llmwiki` render one tag), and `certificate.txt` prints it twice.
+COMMANDS WITH EXIT CODES, in order (all `./bin/testenv` calls with `TESTENV_PACK` exported): state reads on
+the four repositories + schema read of the two v2 records (0) · backend one-line append (0) ·
+`git status --short` + `git diff --stat` (0) · frontend file creation (0) · status + diff --stat (0) ·
+`./bin/testenv certify --feature two-agents --working-tree --replace` (**0**) · `cat` of both record
+files (0) · `./bin/testenv citation --local-only` (**0**) · `git checkout --` backend (0) · `rm
+web/PROOF-UNTRACKED.md` (0) · status + HEAD reads (0) · `./bin/testenv citation --local-only` (**1**,
+PART B refusal) · `./bin/testenv certify --feature two-agents-clean --replace` (**0**) · `cat` of both
+record files (0) · `./bin/testenv citation` no flag (**0**) · `ls scenarios/` + `sed -i` one byte (0) ·
+pair `git status --short` + `git diff --stat` (0) · `./bin/testenv citation` no flag (**1**, PART D
+refusal) · `git -C pair checkout --` (0) · pair status + HEAD (0) · `./bin/testenv citation` no flag
+(**0**) · `ls -la`/`sha256sum`/schema+tool.commit reads (0) · `docker image inspect` ×3 (0) ·
+`docker ps` (0) · `sha256sum` of the artifact (0) · final state reads on the four repositories (0).
+Scratch logs live in `/tmp/t4-proof4/` (`wt.log`, `clean.log`), outside every repository.
