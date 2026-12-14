@@ -1,0 +1,260 @@
+/**
+ * @file scripts/image-freshness.mjs
+ * @description THE IMAGE STAMPS the compose render labels every image it builds with.
+ *
+ * ## What this file is
+ *
+ * Every image this environment builds is labelled at build time with five facts about the tree it
+ * came from: the component name, that tree's `HEAD` sha, the stable tracked-diff hash
+ * `scripts/repositories.mjs` computes, the mode (`working-tree` / `clone`) and the tree root as
+ * built. This module computes those values for the CURRENT trees and prints them as
+ * `export STAMP_*='…'` lines, which `scripts/stamps.sh` evals into the caller's shell and the pair's
+ * compose includes interpolate with no fallback.
+ *
+ * ## Why it is not a gate any more
+ *
+ * It used to compare those stamps with the images on the host and rebuild what was stale — a gate
+ * `up` ran before starting anything. That gate is gone with the rest of the ladder: `up` passes
+ * `--build` on every start, so Docker's own content-addressed cache decides what is rebuilt and a
+ * tree that moved cannot start an old layer. The stamp survives as a LABEL, which is what makes the
+ * running container's provenance readable; the comparison is not what keeps it honest.
+ *
+ * A component whose stamp cannot be computed is exported as `unknown`, deliberately: the render must
+ * still work (so the model can be inspected and the stack can still start), and a label that says
+ * `unknown` is honest about a tree nobody could identify.
+ *
+ * ## What it still reads
+ *
+ * The component table below is the manifest's own components (`scripts/pair.mjs`'s `pairView`) plus
+ * the one image built from a SUBTREE of the pair (the provider stub). A window into `HEAD:<path>` is
+ * never spelled at the call site: it is derived from the subtree and the repository that OWNS it, so
+ * a subtree that moves keeps its stamp.
+ *
+ * ## CLI
+ *
+ *   node scripts/image-freshness.mjs --export     # `export STAMP_*='…'` lines, for the compose render
+ *
+ * Exit: 0 the stamps were derived, 1 they could not be derived, 2 usage.
+ */
+
+import { existsSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { resolvePairPath, withoutInheritedGitContext } from "./pack.mjs";
+import { pairView } from "./pair.mjs";
+import { gitText, resolve, trackedDiffHash } from "./repositories.mjs";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+/** The labels a stamp writes onto an image. Five facts, no more, no less. */
+const LABEL = {
+  component: "testenv.stamp.component",
+  head: "testenv.stamp.head",
+  diff: "testenv.stamp.diff",
+  mode: "testenv.stamp.mode",
+  root: "testenv.stamp.root",
+};
+
+/**
+ * THE COMPONENT TABLE. Which services build which component, and which tree stamps it.
+ *
+ * `tree` is a function of the resolved repositories view, so `REPO_MODE` moves it with everything
+ * else; `path` is for a component built from a subtree of THIS repository (the stub), whose stamp
+ * is therefore the subtree's own sha inside HEAD — a commit elsewhere in this repository cannot
+ * make the stub image look stale, and a change to the stub can never hide behind one.
+ */
+const NOT_A_REPOSITORY = [
+  {
+    component: "provider-stub",
+    services: ["provider-stub"],
+    // THE STUB'S OWN TREE, AS THE DESCRIPTOR ANSWERS IT (T7): the `stubs-dir` role plus the
+    // `provider` tail this table owns. A literal here would keep naming the pre-move directory, and
+    // a missing tree is not a red — it is `undeterminable`, i.e. "I could not tell", which is exactly
+    // what the freshness gate must never read as fresh.
+    tree: () => {
+      const stub = path.join(resolvePairPath("stubs-dir"), "provider");
+      // `dir` is the ONLY fact the stamp needs: the repository that owns it and the pathspec INSIDE that
+      // repository are both derived from it (`path.relative(owner, dir)`), so a declared subpath here would
+      // be a second spelling of the same fact — and the one that could drift.
+      return { dir: path.join(ROOT, stub), kind: "path" };
+    },
+    // The stub is this repository's OWN code and is NEVER cloned: `REPO_MODE` selects the
+    // repositories UNDER TEST, and the stub is not one of them. So its mode is always
+    // `working-tree`, even inside a clone run — otherwise switching between the default lane and
+    // a clone run would flip this image's label and make the OTHER run look stale, while both
+    // were built from the same bytes (measured: that is exactly what the first version did, and
+    // the tag `testenv/provider-stub:local` is shared by every run of this environment).
+    mode: "working-tree",
+  },
+];
+
+/**
+ * The component table: the manifest's components first (in the order the manifest declares them),
+ * then the two images that are not repositories under test. One image per component, and the
+ * services come from the declaration, so a swap renames a service in ONE file.
+ */
+function componentsTable(resolved) {
+  const view = pairView(resolved.manifest);
+  const declared = view.components.map((component) => ({
+    component: component.name,
+    services: component.packages.length > 0 ? [...component.packages] : [...component.builds],
+    tree: () => ({ dir: resolved.dirs[component.name], kind: "repo" }),
+  }));
+  return [...declared, ...NOT_A_REPOSITORY];
+}
+
+const prefixOf = (component) => component.toUpperCase().replace(/-/g, "_");
+
+function relative(absolute) {
+  const rel = path.relative(ROOT, absolute);
+  return rel === "" || rel.startsWith("..") ? absolute : rel;
+}
+
+function firstLine(error) {
+  return String(error?.message ?? error).split("\n")[0];
+}
+
+// ---------------------------------------------------------------------------------------
+// The current stamp, computed from the trees the images are built from
+// ---------------------------------------------------------------------------------------
+
+/**
+ * THE REPOSITORY THAT OWNS A SUBTREE: its git top level, or the exact command that could not answer.
+ *
+ * `spawnSync` never throws, so "this subtree belongs to no repository", "git is not installed" and "the
+ * answer was empty" are three STATES this function reports, and the caller turns any of them into a
+ * REFUSAL — never into a plausible hash. The four inherited git variables are masked by the caller for
+ * the whole stamp, so the answer is a function of the directory and of nothing else.
+ *
+ * @param {string} directory the subtree, absolute
+ * @returns {{topLevel: string}|{refusal: string}} the owner, or the failing command and why
+ */
+function owningRepository(directory) {
+  const command = `git -C ${directory} rev-parse --show-toplevel`;
+  const result = spawnSync("git", ["-C", directory, "rev-parse", "--show-toplevel"], { encoding: "utf8" });
+  if (result.error) return { refusal: `${command} could not be run (${result.error.message})` };
+  if (result.status !== 0) return { refusal: `${command} exited ${result.status} (${(result.stderr ?? "").trim() || "no output"})` };
+  const answered = result.stdout.trim();
+  if (answered === "") return { refusal: `${command} printed no directory` };
+  return { topLevel: answered };
+}
+
+/**
+ * The stamp of one component RIGHT NOW: what a build from the current tree would record.
+ *
+ * `kind: "repo"` reads the checkout exactly as the provenance block does (`HEAD` + the stable
+ * tracked-diff hash of the whole tree), so the two agree by construction. `kind: "path"` reads
+ * the subtree's object id inside `HEAD` plus the tracked diff LIMITED TO that subtree — both taken in
+ * the repository that OWNS the subtree, with the pathspec relative to ITS top level.
+ *
+ * A tree whose stamp cannot be computed is `undeterminable`, with the git error's own first line
+ * as the reason. A subtree whose OWNING REPOSITORY cannot be read is `refused`, with the subtree and
+ * the failing command named: the two are different repairs and neither is ever `fresh`.
+ */
+export function stampOf(definition, resolved) {
+  const target = definition.tree(resolved);
+  const component = definition.component;
+  const base = { component, mode: definition.mode ?? resolved.mode, root: relative(target.dir) };
+
+  if (!existsSync(target.dir)) {
+    return { ...base, status: "undeterminable", reason: `${base.root} does not exist`, head: "unknown", diff: "unknown" };
+  }
+  try {
+    // THE WHOLE STAMP IS ONE SANITISED READ: every git child below asks about a DIRECTORY, so none of them
+    // may inherit a `GIT_DIR` from a hook and answer about another repository.
+    return withoutInheritedGitContext(() => {
+      if (target.kind === "path") {
+        const owner = owningRepository(target.dir);
+        if (owner.refusal !== undefined) {
+          return {
+            ...base,
+            status: "refused",
+            reason: `${base.root}: the repository that OWNS this subtree cannot be read — ${owner.refusal}`,
+            head: "unknown",
+            diff: "unknown",
+          };
+        }
+        // THE SUBTREE SPELLED IN ITS OWNER'S FRAME. `""` means the subtree IS that repository's root, where
+        // `HEAD:<path>` would be a malformed rev and the pathspec would be redundant.
+        const subpath = path.relative(owner.topLevel, target.dir).split(path.sep).join("/");
+        let head;
+        if (subpath === "") {
+          head = gitText(owner.topLevel, ["rev-parse", "HEAD"]);
+        } else {
+          try {
+            head = gitText(owner.topLevel, ["rev-parse", `HEAD:${subpath}`]);
+          } catch {
+            // The subtree exists on disk and is not in `HEAD` yet (an untracked directory): the owner's HEAD
+            // is the only honest answer, and the diff hash below still limits itself to the subtree.
+            head = gitText(owner.topLevel, ["rev-parse", "HEAD"]);
+          }
+        }
+        const diff = subpath === "" ? trackedDiffHash(owner.topLevel) : trackedDiffHash(owner.topLevel, [subpath]);
+        return { ...base, status: "ok", head, diff };
+      }
+      if (!existsSync(path.join(target.dir, ".git"))) {
+        return {
+          ...base,
+          status: "undeterminable",
+          reason: `${base.root} is not a git checkout, so its code cannot be identified`,
+          head: "unknown",
+          diff: "unknown",
+        };
+      }
+      return { ...base, status: "ok", head: gitText(target.dir, ["rev-parse", "HEAD"]), diff: trackedDiffHash(target.dir) };
+    });
+  } catch (error) {
+    return { ...base, status: "undeterminable", reason: firstLine(error), head: "unknown", diff: "unknown" };
+  }
+}
+
+/** Every current stamp, by component name. */
+export function stampsOf(resolved) {
+  const stamps = {};
+  for (const definition of componentsTable(resolved)) stamps[definition.component] = stampOf(definition, resolved);
+  return stamps;
+}
+
+/** The `export K='V'` lines `scripts/stamps.sh` evals, so the compose render can label images. */
+function asExport(stamps) {
+  const values = {};
+  for (const [component, stamp] of Object.entries(stamps)) {
+    const prefix = `STAMP_${prefixOf(component)}`;
+    values[`${prefix}_COMPONENT`] = component;
+    values[`${prefix}_HEAD`] = stamp.head;
+    values[`${prefix}_DIFF`] = stamp.diff;
+    values[`${prefix}_MODE`] = stamp.mode;
+    values[`${prefix}_ROOT`] = stamp.root;
+  }
+  return Object.entries(values)
+    .map(([key, value]) => `export ${key}='${String(value).replace(/'/g, `'\\''`)}'`)
+    .join("\n");
+}
+
+function main(argv) {
+  const [command = "--export", ...rest] = argv;
+  if (rest.length > 0) {
+    console.error(`image-freshness: '${command}' takes no argument (got '${rest[0]}')`);
+    return 2;
+  }
+  if (command !== "--export") {
+    console.error(`image-freshness: '${command}' is not an argument this command takes — it derives the stamps the compose render labels its images with, and that is all it does (got '${command}')`);
+    return 2;
+  }
+  console.log(asExport(stampsOf(resolve())));
+  return 0;
+}
+
+if (process.argv[1] && import.meta.url === `file://${process.argv[1]}`) {
+  // ONLY `--export`, and it NEVER touches stdin: `scripts/compose.sh` calls this on the path of every
+  // piped compose invocation, and attaching a stdin listener here would DRAIN the caller's pipe, so
+  // `compose exec -T … < file` would receive an immediately-closed stdin and silently do nothing.
+  try {
+    process.exitCode = main(process.argv.slice(2));
+  } catch (error) {
+    console.error(`image-freshness: ${error.message}`);
+    process.exitCode = 1;
+  }
+}

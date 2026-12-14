@@ -1,0 +1,619 @@
+/**
+ * @file scripts/repositories.mjs
+ * @description WHAT this environment tests: the declared manifest, the recorded provenance, and
+ * the two modes that turn the declaration into a build source.
+ *
+ * ## Why this file exists
+ *
+ * Today the environment builds from whatever is checked out in the sibling working trees, so two
+ * runs at the same branch can have tested DIFFERENT code and one word — "green" — cannot tell
+ * them apart. That is a false green of a second kind: it does not lie about the result, it lies
+ * about the input. So the input is declared (`repositories/manifest.yaml`) and recorded (the
+ * provenance block), and a disagreement between the two is a refusal, not a footnote.
+ *
+ * ## The two modes
+ *
+ *   working-tree (default, today's behaviour)
+ *     The sibling checkout IS the build source. Nothing is copied, nothing is pinned: the block
+ *     records branch, HEAD, HEAD subject, whether the tree is dirty, a stable hash of the tracked
+ *     diff and the untracked count, and the component REFUSES when its HEAD is not the manifest's
+ *     declared `ref` or when `require_clean: true` meets a dirty tree.
+ *
+ *   clone (opt-in, REPO_MODE=clone)
+ *     Each component is cloned from its local path into `runs/<run token>/repos/<name>` and
+ *     checked out at the declared `ref`; `git clone` from disk only, never a network fetch and
+ *     never `git worktree` (which would write into the upstream `.git/`). The compose build
+ *     contexts and the upstream bind mounts move to the clone, so the images are built from the
+ *     pinned code and the architectural bind mounts of the frontend come from the clone too.
+ *
+ * The mode is printed in the provenance block, because a reader must always know whether the
+ * code under test came from a working tree (possibly dirty) or from a clone at a pinned ref.
+ *
+ * ## What this module is NOT
+ *
+ * Not a dependency graph and not a scenario taxonomy. It knows two things: which components exist
+ * and what git says about them right now. An unknown key in the manifest is an ERROR by name, so
+ * "a manifest, not a DSL" is mechanical rather than aspirational.
+ *
+ * ## CLI
+ *
+ *   node scripts/repositories.mjs --export        # `export K='V'` lines, for `eval`
+ *   node scripts/repositories.mjs --make          # `K=V|K=V`, for `$(eval)` in the Makefile
+ *   node scripts/repositories.mjs --json          # the resolved view, as JSON
+ *   node scripts/repositories.mjs provenance      # the provenance block + PASS/FAIL verdicts
+ *   node scripts/repositories.mjs provenance --json   # the same facts as structure
+ *   node scripts/repositories.mjs clone           # materialize the clones (no-op in working-tree)
+ *   node scripts/repositories.mjs verify < model.json   # build contexts ARE the resolved trees
+ *
+ * `provenance` and `verify` exit non-zero on a refusal; `clone` exits non-zero when a clone at
+ * another ref already occupies the run's directory instead of silently reusing it.
+ */
+
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { loadManifest, pairView } from "./pair.mjs";
+import { profile } from "./run-profile.mjs";
+
+// The manifest READER moved to `scripts/pair.mjs` when the manifest gained the pair's vocabulary:
+// one module owns the declaration, and this one keeps exporting those two names because `certify`
+// and its tests read a manifest through here.
+export { loadManifest, parseManifest } from "./pair.mjs";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const DEFAULT_CLONE_ROOT = path.join(ROOT, "runs");
+
+/** The two modes. Anything else is refused by name rather than mapped onto a safe default. */
+export const MODES = ["working-tree", "clone"];
+
+/** Images are tagged per mode, so a clone-mode run cannot reuse an image built from a working tree. */
+function imageSuffix(mode, token) {
+  return mode === "clone" ? `clone-${token}` : "local";
+}
+
+// ---------------------------------------------------------------------------------------
+// Resolution: the mode, the run identity, and the directory each component builds from
+// ---------------------------------------------------------------------------------------
+
+function cloneRoot() {
+  return path.resolve(process.env.REPO_CLONE_ROOT ?? DEFAULT_CLONE_ROOT);
+}
+
+/** Where a NON-default run records the mode `make up` materialized, next to its clones. */
+function recordedModeFile(run) {
+  return path.join(cloneRoot(), run.RUN_TOKEN, "repo-mode");
+}
+
+/**
+ * `REPO_MODE`, or the mode the run itself recorded.
+ *
+ * The mode is an INPUT *and* a property of the run: `make up` in clone mode records it beside the
+ * clones, so `RUN_ID=c1 make test` tests the same code the stack was built from instead of
+ * silently switching the suite back to the working tree. Three rules keep that honest:
+ *
+ *   * an explicit `REPO_MODE` always wins (it is how you change your mind);
+ *   * the DEFAULT lane never reads a recorded mode, so nothing a clone-mode experiment did can
+ *     change the documented single-run lane;
+ *   * `make clean` removes the record together with the clones, so a cleaned run forgets it.
+ *
+ * Unset with no record is `working-tree`. An unknown value is refused BY NAME — never mapped onto
+ * a safe default.
+ */
+export function mode() {
+  const raw = (process.env.REPO_MODE ?? "").trim();
+  if (raw !== "") {
+    if (!MODES.includes(raw)) {
+      throw new Error(`REPO_MODE '${raw}' is not a mode this environment knows: use 'working-tree' (default, the sibling checkout as it is) or 'clone' (the declared ref, cloned under runs/).`);
+    }
+    return raw;
+  }
+  const run = profile(process.env.RUN_ID);
+  if (run.RUN_ID === "default") return "working-tree";
+  const marker = recordedModeFile(run);
+  if (!existsSync(marker)) return "working-tree";
+  const recorded = readFileSync(marker, "utf8").trim();
+  if (!MODES.includes(recorded)) {
+    throw new Error(`${marker} records mode '${recorded}', which is not a mode this environment knows: use 'working-tree' or 'clone' (or remove the file and pass REPO_MODE explicitly).`);
+  }
+  return recorded;
+}
+
+/** Where the mode came from, for the provenance block: it must never be a mystery. */
+export function modeSource() {
+  const raw = (process.env.REPO_MODE ?? "").trim();
+  if (raw !== "") return "REPO_MODE";
+  if (mode() === "working-tree") return "default";
+  return `recorded by this run's make up (${relative(recordedModeFile(profile(process.env.RUN_ID)))})`;
+}
+
+/**
+ * The resolved view: mode, run identity, clone root, and one directory per component.
+ *
+ * `working-tree` resolves to the manifest's own path (so the default lane renders byte-identical
+ * build contexts). `clone` resolves to `runs/<run token>/repos/<name>`, a run-scoped directory in
+ * OUR tree: two clone runs at two refs never share a checkout, and no upstream `.git` is touched.
+ */
+export function resolve(manifest = loadManifest()) {
+  const run = profile(process.env.RUN_ID, pairView(manifest));
+  const repoMode = mode();
+  const runRoot = path.join(cloneRoot(), run.RUN_TOKEN);
+  const dirs = {};
+  for (const name of Object.keys(manifest.components)) {
+    dirs[name] = repoMode === "clone" ? path.join(runRoot, "repos", name) : manifest.components[name].path;
+  }
+  return {
+    mode: repoMode,
+    modeSource: modeSource(),
+    runId: run.RUN_ID,
+    token: run.RUN_TOKEN,
+    cloneRoot: cloneRoot(),
+    runRoot,
+    dirs,
+    manifest,
+    imageSuffix: imageSuffix(repoMode, run.RUN_TOKEN),
+  };
+}
+
+/** Every value other scripts and the Makefile need, derived once. */
+function exportsOf(resolved) {
+  const values = {
+    REPO_MODE: resolved.mode,
+    REPO_MANIFEST: resolved.manifest.path,
+    REPO_CLONE_ROOT: resolved.cloneRoot,
+    REPO_RUN_ROOT: resolved.runRoot,
+    REPO_IMAGE_SUFFIX: resolved.imageSuffix,
+  };
+  for (const [name, component] of Object.entries(resolved.manifest.components)) {
+    const key = name.toUpperCase().replace(/-/g, "_");
+    values[`REPO_${key}_PATH`] = component.path;
+    values[`REPO_${key}_DIR`] = resolved.dirs[name];
+    values[`REPO_${key}_REF`] = component.ref;
+  }
+  return values;
+}
+
+// ---------------------------------------------------------------------------------------
+// git
+// ---------------------------------------------------------------------------------------
+
+export function gitText(dir, args) {
+  return execFileSync("git", ["-C", dir, ...args], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    maxBuffer: 64 * 1024 * 1024,
+  }).trim();
+}
+
+/**
+ * Porcelain status, WITHOUT trimming: the first column of the first line is meaningful (an
+ * unstaged ` M path` starts with a space), so trimming the whole output shifts every path by one
+ * character — measured, it reported `GENTS.md` for `AGENTS.md`.
+ */
+function gitStatus(dir) {
+  const raw = execFileSync("git", ["-C", dir, "status", "--porcelain"], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  return raw.split("\n").filter((line) => line !== "");
+}
+
+/**
+ * The diff hash of a CLEAN tree: the sha256 of an EMPTY diff, truncated exactly the way
+ * `trackedDiffHash` truncates. Every clean tree shares this value, which is the point — it is what
+ * a caller compares against when "the tree is clean" has to be a fact rather than a claim
+ * (`testenv certify` refuses a clone whose diff hash is not this one).
+ */
+export const CLEAN_DIFF_HASH = `sha256:${createHash("sha256").update(Buffer.alloc(0)).digest("hex").slice(0, 16)}`;
+
+/**
+ * A STABLE hash of the tracked changes: `git diff HEAD` (staged and unstaged together) with
+ * `--binary` so a binary edit cannot hash as nothing. A clean tree hashes the empty diff, which is
+ * the one value every clean tree shares — that is the point (it changes only when the code does).
+ *
+ * `pathspec` narrows the hash to a subtree, which is what an image built from a SUBDIRECTORY of a
+ * repository needs (`scripts/image-freshness.mjs`): an edit elsewhere in the same repository
+ * cannot then make that image look stale. With no pathspec the whole-tree value is unchanged, so
+ * the provenance block and the stamp can never disagree about the same tree.
+ */
+export function trackedDiffHash(dir, pathspec = []) {
+  const filter = pathspec.length === 0 ? [] : ["--", ...pathspec];
+  const buffer = execFileSync("git", ["-C", dir, "diff", "HEAD", "--binary", "--no-color", "--no-ext-diff", ...filter], {
+    stdio: ["ignore", "pipe", "pipe"],
+    maxBuffer: 256 * 1024 * 1024,
+  });
+  return `sha256:${createHash("sha256").update(buffer).digest("hex").slice(0, 16)}`;
+}
+
+/** Does HEAD satisfy the declared ref? A sha is a prefix match; anything else is a branch name. */
+function refMatches(declared, head, branch) {
+  if (/^[0-9a-f]{7,40}$/i.test(declared)) return head.toLowerCase().startsWith(declared.toLowerCase());
+  return branch === declared;
+}
+
+/**
+ * Read one component's git state and decide its verdict.
+ *
+ * Nothing here writes to the repository it reads: `git status`, `git diff`, `git rev-parse` and
+ * `git log` are read-only, which is what lets this run against a checkout this environment must
+ * never modify (S3).
+ */
+export function inspect(name, component, dir) {
+  const issues = [];
+  const base = {
+    name,
+    declaredRef: component.ref,
+    requireClean: component.require_clean === true,
+    dir,
+    packages: Array.isArray(component.packages) ? component.packages : [],
+    note: typeof component.note === "string" ? component.note : "",
+  };
+
+  if (!existsSync(dir) || !statSync(dir).isDirectory()) {
+    // A REMEDY HINT, so it names the ONE supported entry point (`./bin/testenv`, S4). There is no
+    // `testenv` verb that clones on its own — `repos` is internal, a prerequisite of `up` and not a
+    // workflow — so the honest remedy names the command whose clone step materializes the checkout
+    // and says that no separate verb exists, rather than inventing one.
+    const because =
+      mode() === "clone"
+        ? " — clone mode materializes it with `./bin/testenv up`, whose clone step makes the checkout (there is no separate clone command)"
+        : "";
+    return { ...base, missing: true, issues: [`${name}: ${dir} does not exist${because}.`] };
+  }
+  if (!existsSync(path.join(dir, ".git"))) {
+    return { ...base, missing: true, issues: [`${name}: ${dir} is not a git checkout, so its code cannot be identified.`] };
+  }
+
+  const branch = gitText(dir, ["rev-parse", "--abbrev-ref", "HEAD"]);
+  const head = gitText(dir, ["rev-parse", "HEAD"]);
+  const subject = gitText(dir, ["log", "-1", "--pretty=%s"]);
+  const status = gitStatus(dir);
+  const changed = status.filter((line) => !line.startsWith("??"));
+  const untracked = gitText(dir, ["ls-files", "--others", "--exclude-standard"]).split("\n").filter((line) => line !== "").length;
+  const dirty = changed.length > 0;
+  const diff = trackedDiffHash(dir);
+
+  if (!refMatches(component.ref, head, branch)) {
+    issues.push(
+      `${name}: the manifest declares ref '${component.ref}' but HEAD is ${head} on branch '${branch}' — check out the declared ref, or update repositories/manifest.yaml, because a report must not claim code the environment did not build.`,
+    );
+  }
+  if (component.require_clean === true && dirty) {
+    const shown = changed.slice(0, 5).map((line) => line.slice(3)).join(", ");
+    issues.push(
+      `${name}: require_clean is true and ${changed.length} tracked path(s) are modified/deleted (${shown}${changed.length > 5 ? ", …" : ""}) — commit, stash or revert them, or declare require_clean: false.`,
+    );
+  }
+
+  return { ...base, branch, head, subject, dirty, changed: changed.length, untracked, diff, issues };
+}
+
+/**
+ * The provenance record: the block a human reads, AND the same facts as structure.
+ *
+ * One computation, two renderings. `provenance --json` must never be a second reading of the
+ * trees: if it were, the block and the document could disagree about what was tested, which is
+ * the defect this whole module exists to prevent (S25).
+ */
+export function provenanceReport(resolved) {
+  const lines = [];
+  lines.push("=== provenance: what code was tested ===");
+  lines.push(
+    `mode: ${resolved.mode}${resolved.mode === "clone" ? ` — clones of the declared refs under ${relative(resolved.runRoot)}` : " — the sibling checkout as it is, possibly dirty"} (from ${resolved.modeSource})`,
+  );
+  lines.push(`run: ${resolved.runId}`);
+  lines.push(`manifest: ${relative(resolved.manifest.path)}`);
+  if (resolved.mode === "clone") lines.push(`image tag: :${resolved.imageSuffix} (clone-mode images are tagged apart from working-tree images)`);
+  lines.push("");
+
+  const components = {};
+  let failures = 0;
+  for (const [name, component] of Object.entries(resolved.manifest.components)) {
+    const state = inspect(name, component, resolved.dirs[name]);
+    const where = relative(state.dir);
+    if (state.missing === true) {
+      lines.push(`${name}  ${where}`);
+      lines.push(`  declared ref=${component.ref}`);
+    } else {
+      lines.push(
+        `${name}  ref=${component.ref}  branch=${state.branch}  HEAD=${state.head}  dirty=${state.dirty ? "yes" : "no"}  changed=${state.changed}  untracked=${state.untracked}  diff=${state.diff}`,
+      );
+      lines.push(`  path=${where}  require_clean=${state.requireClean}  subject=${state.subject}`);
+      if (state.packages.length > 0) lines.push(`  packages=${state.packages.join(",")}`);
+      if (state.note !== "") lines.push(`  note=${state.note}`);
+    }
+    if (state.issues.length === 0) {
+      lines.push(`  PASS ${name}: HEAD matches declared ref '${component.ref}'${state.dirty ? ` (dirty: ${state.changed} tracked path(s) recorded)` : " and the tree is clean"}`);
+    } else {
+      failures += state.issues.length;
+      for (const issue of state.issues) lines.push(`  FAIL ${issue}`);
+    }
+
+    components[name] = {
+      name,
+      path: where,
+      declaredRef: state.declaredRef,
+      requireClean: state.requireClean,
+      missing: state.missing === true,
+      ...(state.missing === true
+        ? {}
+        : {
+            branch: state.branch,
+            head: state.head,
+            subject: state.subject,
+            dirty: state.dirty,
+            changed: state.changed,
+            untracked: state.untracked,
+            diff: state.diff,
+          }),
+      packages: state.packages,
+      note: state.note,
+      issues: state.issues,
+      verdict: state.issues.length === 0 ? "PASS" : "FAIL",
+    };
+  }
+  lines.push("");
+  if (failures === 0) {
+    lines.push(`provenance: OK — ${Object.keys(resolved.manifest.components).length} component(s) match the manifest in ${resolved.mode} mode`);
+  } else {
+    lines.push(`provenance: ${failures} problem(s) — this run may not proceed while the declaration and the trees disagree`);
+  }
+
+  return {
+    mode: resolved.mode,
+    modeSource: resolved.modeSource,
+    runId: resolved.runId,
+    manifest: relative(resolved.manifest.path),
+    ...(resolved.mode === "clone" ? { imageSuffix: resolved.imageSuffix } : {}),
+    failures,
+    components,
+    text: lines.join("\n"),
+  };
+}
+
+/** The block as text, which is what every report embeds. */
+export function provenanceText(resolved) {
+  const report = provenanceReport(resolved);
+  return { text: report.text, failures: report.failures };
+}
+
+function relative(absolute) {
+  const rel = path.relative(ROOT, absolute);
+  return rel === "" || rel.startsWith("..") ? absolute : rel;
+}
+
+// ---------------------------------------------------------------------------------------
+// Clone mode
+// ---------------------------------------------------------------------------------------
+
+function isGitCheckout(dir) {
+  return existsSync(path.join(dir, ".git"));
+}
+
+/**
+ * Materialize the clones of the declared refs under the run's own directory.
+ *
+ * `git clone --no-hardlinks --local <path> <dest>`: the source is the LOCAL path (no network
+ * fetch), and `--no-hardlinks` copies the object store instead of linking it, so nothing in this
+ * environment can ever write into an upstream `.git/`. `git worktree` is not used for exactly that
+ * reason: it writes administrative files into the repository it borrows from.
+ *
+ * Idempotent for the same ref, LOUD for a different one: an existing clone at another ref is a
+ * refusal naming the directory to remove, never a silent reuse of code the manifest did not ask for.
+ */
+export function materialize(resolved, log = (line) => console.log(line)) {
+  if (resolved.mode !== "clone") return [];
+  const made = [];
+  // Recorded BESIDE the clones, so `RUN_ID=c1 make test` tests the code the stack was built from
+  // without re-typing `REPO_MODE=clone`, and `make clean` removes the record with the clones.
+  mkdirSync(resolved.runRoot, { recursive: true });
+  writeFileSync(path.join(resolved.runRoot, "repo-mode"), "clone\n");
+  for (const [name, component] of Object.entries(resolved.manifest.components)) {
+    const dest = resolved.dirs[name];
+    const declared = component.ref;
+
+    if (isGitCheckout(dest)) {
+      const head = gitText(dest, ["rev-parse", "HEAD"]);
+      const branch = gitText(dest, ["rev-parse", "--abbrev-ref", "HEAD"]);
+      if (refMatches(declared, head, branch)) {
+        log(`repos: ${name} already cloned at ${head.slice(0, 12)} (${relative(dest)})`);
+        made.push({ name, dir: dest, head, reused: true });
+        continue;
+      }
+      throw new Error(
+        `repos: ${dest} exists and is at ${head.slice(0, 12)}, not the declared ref '${declared}'. Remove this run's clones first (RUN_ID=${resolved.runId} make clean removes ${relative(resolved.runRoot)}), then clone again.`,
+      );
+    }
+    if (existsSync(dest)) {
+      throw new Error(`repos: ${dest} exists and is not a git checkout; remove ${relative(resolved.runRoot)} before cloning.`);
+    }
+
+    if (!existsSync(component.path)) {
+      throw new Error(`repos: cannot clone ${name}: the manifest's path ${component.path} does not exist.`);
+    }
+
+    mkdirSync(path.dirname(dest), { recursive: true });
+    execFileSync("git", ["clone", "--no-hardlinks", "--local", component.path, dest], {
+      stdio: ["ignore", "inherit", "inherit"],
+    });
+    if (/^[0-9a-f]{7,40}$/i.test(declared)) {
+      gitText(dest, ["checkout", "--detach", declared]);
+    } else {
+      gitText(dest, ["checkout", declared]);
+    }
+
+    const head = gitText(dest, ["rev-parse", "HEAD"]);
+    const branch = gitText(dest, ["rev-parse", "--abbrev-ref", "HEAD"]);
+    if (!refMatches(declared, head, branch)) {
+      throw new Error(`repos: ${name} was cloned into ${dest} but HEAD is ${head}, not the declared ref '${declared}'.`);
+    }
+    log(`repos: ${name} cloned from ${component.path} at ${declared} -> ${relative(dest)} (HEAD ${head.slice(0, 12)})`);
+    made.push({ name, dir: dest, head, reused: false });
+  }
+  return made;
+}
+
+// ---------------------------------------------------------------------------------------
+// The rendered compose model must BUILD from those trees
+// ---------------------------------------------------------------------------------------
+
+function isInside(parent, child) {
+  const relativePath = path.relative(path.resolve(parent), path.resolve(child));
+  return relativePath !== "" && !relativePath.startsWith("..") && !path.isAbsolute(relativePath);
+}
+
+/**
+ * Check that the RENDERED model builds from the resolved components.
+ *
+ * This is the mechanical half of "the report says what was tested": a build context that still
+ * points at the upstream checkout while `REPO_MODE=clone` would produce a green whose images came
+ * from other code, and a shared image tag would reuse an image built from it. Both are refusals
+ * that name the service.
+ *
+ * @param {object} model - `docker compose config --format json`.
+ * @param {object} resolved - the view from `resolve()`.
+ * @returns {string[]} one problem per mismatched service; empty means the model builds the trees.
+ */
+export function verifyModel(model, resolved) {
+  const problems = [];
+  const view = pairView(resolved.manifest);
+  // WHICH SERVICES THIS TREE BUILDS is declared, not typed here: a component with `packages` is a
+  // monorepo that builds one image per package from `<tree>/<package>`, and any other component
+  // builds its declared `builds` services from the tree root. The expected contexts are therefore
+  // derived from the manifest, and a service pair the declaration does not name is not this
+  // module's business to guess.
+  const expected = {};
+  for (const component of view.components) {
+    const dir = resolved.dirs[component.name];
+    if (dir === undefined) continue;
+    if (component.packages.length > 0) {
+      for (const pkg of component.packages) expected[pkg] = path.join(dir, pkg);
+      continue;
+    }
+    for (const service of component.builds ?? []) expected[service] = dir;
+  }
+  // The suite image is PROFILE-GATED (`tiers`), so the lane render does not carry it. When the
+  // model does carry it (a tier run), it must build the same tree as the backend image.
+  if (model?.services?.["backend-suite"] !== undefined) expected["backend-suite"] = resolved.dirs.backend;
+
+  for (const [service, want] of Object.entries(expected)) {
+    if (want === undefined) continue;
+    const actual = model?.services?.[service]?.build?.context;
+    if (actual === undefined) {
+      problems.push(`${service}: no build context in the rendered model (expected ${relative(want)} in ${resolved.mode} mode)`);
+      continue;
+    }
+    if (path.resolve(String(actual)) !== path.resolve(want)) {
+      problems.push(`${service}: build context is ${actual}, but ${resolved.mode} mode builds from ${relative(want)}`);
+      continue;
+    }
+    if (resolved.mode === "clone" && !isInside(resolved.runRoot, actual)) {
+      problems.push(`${service}: build context ${actual} is outside this run's clone directory ${relative(resolved.runRoot)}`);
+    }
+  }
+
+  for (const service of [...Object.keys(expected)]) {
+    const image = model?.services?.[service]?.image;
+    if (image === undefined) continue;
+    if (!String(image).endsWith(`:${resolved.imageSuffix}`)) {
+      problems.push(`${service}: image is ${image}, expected the ${resolved.mode} tag :${resolved.imageSuffix} — a shared tag can reuse an image built from other code`);
+    }
+  }
+
+  // The frontend's architectural bind mounts come from the same tree as its image.
+  for (const target of ["/data/workspace/.pi/skills", "/home/node/.agents/agents"]) {
+    const mount = (model?.services?.server?.volumes ?? []).find((volume) => volume.target === target);
+    if (mount === undefined) {
+      problems.push(`server: no ${target} mount in the rendered model`);
+      continue;
+    }
+    if (resolved.dirs.frontend !== undefined && !isInside(resolved.dirs.frontend, mount.source)) {
+      problems.push(`server: ${target} is mounted from ${mount.source}, outside the ${resolved.mode} frontend tree ${relative(resolved.dirs.frontend)}`);
+    }
+  }
+
+  return problems;
+}
+
+// ---------------------------------------------------------------------------------------
+// CLI
+// ---------------------------------------------------------------------------------------
+
+function asExport(values) {
+  return Object.entries(values)
+    .map(([key, value]) => `export ${key}='${String(value).replace(/'/g, `'\\''`)}'`)
+    .join("\n");
+}
+
+function asMake(values) {
+  return Object.entries(values).map(([key, value]) => `${key}=${String(value)}`).join("|");
+}
+
+function main(argv) {
+  const [command = "--export", ...rest] = argv;
+  const resolved = resolve();
+
+  if (command === "--export" || command === "--make" || command === "--json") {
+    const values = exportsOf(resolved);
+    if (command === "--export") console.log(asExport(values));
+    else if (command === "--make") console.log(asMake(values));
+    else console.log(JSON.stringify(values, null, 2));
+    return 0;
+  }
+
+  if (command === "provenance") {
+    // `--json` is the SAME computation, rendered as structure: one owner, two shapes. A refusal
+    // is a document too, so a parser never has to read prose to learn what happened.
+    const { text, ...facts } = provenanceReport(resolved);
+    const { failures } = facts;
+    const unknown = rest.filter((argument) => argument !== "--json");
+    if (unknown.length > 0) {
+      console.error(`repositories: provenance does not take '${unknown[0]}' (only --json)`);
+      return 2;
+    }
+    if (rest.includes("--json")) console.log(JSON.stringify(facts, null, 2));
+    else console.log(text);
+    return failures === 0 ? 0 : 1;
+  }
+
+  if (command === "clone") {
+    materialize(resolved);
+    return 0;
+  }
+
+  if (command === "verify") {
+    let model;
+    try {
+      model = JSON.parse(readFileSync(0, "utf8"));
+    } catch {
+      console.error("repositories: FAIL — probe unreadable, the rendered compose model is not JSON");
+      return 1;
+    }
+    const problems = verifyModel(model, resolved);
+    for (const problem of problems) console.log(`FAIL: ${problem}`);
+    if (problems.length > 0) {
+      console.error(
+        `repositories: ${problems.length} build source(s) do not match REPO_MODE=${resolved.mode}; nothing may be built from code the manifest does not declare.`,
+      );
+      return 1;
+    }
+    console.log(
+      `repositories: OK — every image is built from the ${resolved.mode} tree (${Object.entries(resolved.dirs).map(([name, dir]) => `${name}=${relative(dir)}`).join(", ")})`,
+    );
+    return 0;
+  }
+
+  console.error(`usage: repositories.mjs [--export|--make|--json|provenance [--json]|clone|verify] (got '${command}')`);
+  return 2;
+}
+
+if (process.argv[1] && import.meta.url === `file://${process.argv[1]}`) {
+  try {
+    process.exitCode = main(process.argv.slice(2));
+  } catch (error) {
+    console.error(`repositories: ${error.message}`);
+    process.exitCode = 1;
+  }
+}

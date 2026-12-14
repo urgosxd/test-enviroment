@@ -1,0 +1,125 @@
+# testenv — the recipes behind the three verbs.
+#
+#   ./bin/testenv up          bring the stack up and seed its Stack
+#   ./bin/testenv scenario    run the one multi-repository case against it
+#   ./bin/testenv down        stop and remove the containers and the network, keeping volumes
+#
+# `./bin/testenv` is the ONLY entry point a human types. These recipes are the mechanism behind it,
+# and there is no `help` target: the three verbs ARE the surface, and `./bin/testenv help` is the
+# page that describes them.
+#
+# ## The invariant
+#
+# EVERY docker command goes through one entry point:
+#
+#   ./scripts/compose.sh …        (= docker compose -p <RUN_PROJECT> -f <the pair's compose file>)
+#
+# `scripts/compose.sh` derives the run's identity (`scripts/run-profile.sh`) and resolves what is
+# built (`scripts/repos.sh`, from the pair's `repositories/manifest.yaml`), so no value is spelled
+# twice and a compose command that bypasses it cannot render at all: the pair's includes declare
+# their inputs with no fallback.
+#
+# ## RUN_ID
+#
+# `RUN_ID` is the only input. Unset (or `default`) is the documented single-run lane and yields the
+# values this stack has always had; any other id derives its own project, network, subnet, backend
+# static address, published host ports, database names, volumes, corpus directory and artifact
+# directory. `RUN_ID=r1 ./bin/testenv up` and `RUN_ID=r2 ./bin/testenv up` are two runs side by side.
+#
+# ## What this file will never do
+#
+#   * chain a second `-f` across repositories (the pair's root file reaches the other repositories
+#     through `include:`, so each side keeps its own relative paths);
+#   * pass `-v` to `down`, or remove a volume at all: `down` keeps them and says so;
+#   * sleep to fake readiness: every service is waited on through `scripts/wait-healthy.sh`, which
+#     polls Docker's own health status and FAILS with the container's own error text.
+
+SHELL := /bin/bash
+
+# The derived profile. `$(shell …)` collapses newlines, so the script emits ONE line of `K=V` pairs
+# and each pair is eval'd; there is no second copy of these values in this file.
+PROFILE      := $(shell node scripts/run-profile.mjs --make)
+$(foreach kv,$(subst |, ,$(PROFILE)),$(eval $(kv)))
+export RUN_ID RUN_TOKEN RUN_INDEX RUN_PROJECT RUN_NETWORK RUN_SUBNET RUN_BACKEND_ADDRESS \
+       RUN_BACKEND_PORT RUN_WEB_PORT RUN_BACKEND_DB RUN_FRONTEND_DB RUN_SUITE_DB \
+       RUN_INGEST_BASE_URL RUN_PUBLIC_BASE_URL RUN_E2E_BASE_URL \
+       RUN_VOLUME_LLMWIKI RUN_VOLUME_AGENTDOC RUN_WORKDIR RUN_ARTIFACTS RUN_ARTIFACTS_PATH
+
+# The repositories under test, derived the same way (one `K=V|K=V` line). `REPO_MODE` unset is
+# `working-tree`, which resolves to the manifest's own paths.
+REPOS        := $(shell node scripts/repositories.mjs --make)
+$(foreach kv,$(subst |, ,$(REPOS)),$(eval $(kv)))
+
+PROJECT      := $(RUN_PROJECT)
+COMPOSE      := ./scripts/compose.sh
+
+# How long a container may take to report `healthy` before `up` fails loudly.
+HEALTH_TIMEOUT ?= 180
+
+# The frontend half: its database, its server and the served web bundle. Listed once because `up`
+# must start and wait for exactly the same set — a wait that drifts from a start proves nothing.
+FRONTEND_SERVICES := postgres-agentdoc server web
+
+# The provider's mode lives in a FILE (`workdir/provider-mode`), so it cannot be shadowed by compose
+# interpolation. PER RUN: the corpus, that file and the miss diagnostics live under the run's own
+# host directory, so two runs never share a workspace.
+PROVIDER_MODE_FILE := $(RUN_WORKDIR)/provider-mode
+
+.PHONY: up repos scenario down
+
+# BRING IT UP. Order is the dependency order, not a convenience: the database must be HEALTHY before
+# the schema runner connects, the schema must be replayed before the listener touches `wiki.*`, and
+# the frontend half comes up last because its server calls the backend over `INGEST_API_BASE_URL`.
+#
+# `--build` on every start is what makes "the process that runs is the code in the checkout" true
+# without a freshness gate to read: Docker's own cache decides what is rebuilt, and a tree that moved
+# cannot start an old layer. The provider stub is RECREATED on every `up` because its mode and budget
+# live in a mounted file the process reads ONCE at startup.
+#
+# The Stack row is provisioned HERE because `AKS_STACK_ID` names the Stack a request falls back to
+# and does NOT create one: a fresh volume answers `GET /stacks` with `[]`, and the frontend then
+# refuses an ingest with `400 unknown_stack`. `seed-stack.mjs` is idempotent, so a normal bring-up
+# needs no manual step.
+up: repos
+	@mkdir -p $(RUN_WORKDIR)/sources $(RUN_WORKDIR)/misses $(RUN_ARTIFACTS_PATH)
+	@printf 'mode=%s\nmax_requests=%s\n' "$${PROVIDER_MODE_REQUEST:-stub}" "$${REAL_MAX_REQUESTS:-20}" > $(PROVIDER_MODE_FILE)
+	$(COMPOSE) up -d --build db-llmwiki
+	$(COMPOSE) up -d --build --force-recreate provider-stub
+	COMPOSE='$(COMPOSE)' ./scripts/wait-healthy.sh db-llmwiki $(HEALTH_TIMEOUT)
+	COMPOSE='$(COMPOSE)' ./scripts/wait-healthy.sh provider-stub $(HEALTH_TIMEOUT)
+	$(COMPOSE) up --build migrate-llmwiki
+	$(COMPOSE) up -d --build llmwiki
+	COMPOSE='$(COMPOSE)' ./scripts/wait-healthy.sh llmwiki $(HEALTH_TIMEOUT)
+	$(COMPOSE) up -d --build $(FRONTEND_SERVICES)
+	COMPOSE='$(COMPOSE)' ./scripts/wait-healthy.sh postgres-agentdoc $(HEALTH_TIMEOUT)
+	COMPOSE='$(COMPOSE)' ./scripts/wait-healthy.sh server $(HEALTH_TIMEOUT)
+	COMPOSE='$(COMPOSE)' ./scripts/wait-healthy.sh web $(HEALTH_TIMEOUT)
+	@# THE STACK API DOCUMENT IS THE PAIR'S, so WHERE it is comes from the descriptor: `pack.yaml`
+	@# declares it for the `stack-api` role and `scripts/pack-path.mjs --shell` prints the block this
+	@# recipe `eval`s. The assignment is CHECKED rather than bare, because `eval` of an empty string
+	@# SUCCEEDS: a descriptor that cannot answer aborts the recipe with its own sentence and exit 1.
+	@pair_paths="$$(node $(CURDIR)/scripts/pack-path.mjs --shell)" || { echo "up: the pair descriptor cannot answer; nothing may proceed" >&2; exit 1; }; \
+		eval "$${pair_paths}"; \
+		STACK_ID="$$($(COMPOSE) exec -T -e "STACK_API_DECLARATION=$$(cat "$${PAIR_PATH_STACK_API}")" server node --input-type=module < scripts/seed-stack.mjs)"; \
+		if [ -z "$${STACK_ID}" ]; then echo "error: could not provision the Stack" >&2; exit 1; fi; \
+		printf '%s\n' "$${STACK_ID}" > $(RUN_ARTIFACTS_PATH)/stack-id.txt; \
+		echo "up: Stack $${STACK_ID} (seeded or already present) in $(RUN_ARTIFACTS_PATH)/stack-id.txt"
+	@echo "up: OPEN target — AKS_API_KEY is empty; the graph and MCP routes need no key"
+
+# Clone mode materializes the declared refs into `runs/<run>/repos/<name>`. In working-tree mode
+# this is a silent no-op, so `up` changes nothing for the default lane.
+repos:
+	@node scripts/repositories.mjs clone
+
+# THE ONE CASE. A scenario is a REAL `node:test` file under `scenarios/`, run by node's own runner
+# against this run's live lane. `scenarios/lib/lane.mjs` derives the endpoints, validates the
+# invocation, derives the report path and spawns the runner. `SCENARIO=<name>` runs one case.
+scenario:
+	@node scenarios/lib/lane.mjs run $(SCENARIO)
+
+# Stops and removes the containers and the project network. NEVER `-v`: a stray `down` must not be
+# able to destroy the schema that took a migration run to build. `--remove-orphans` is scoped to this
+# run's project by `-p`, so it cannot reach another project's containers.
+down:
+	$(COMPOSE) down --remove-orphans
+	@echo "down: containers and network of '$(PROJECT)' removed, volumes kept ($(RUN_VOLUME_LLMWIKI), $(RUN_VOLUME_AGENTDOC))"

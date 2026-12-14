@@ -1,0 +1,28 @@
+#!/usr/bin/env node
+//
+// testenv — the human-facing entry point of this system-test environment.
+//
+// This file is only the NAME a human types. The CLI itself is `scripts/cli.mjs`, an ES module
+// like every other script in this repository, and it is a thin validated front-end over the
+// Makefile's own recipes: one owner of each rule, one compose entry point, one place to look.
+//
+// Zero dependencies, Node 22+ (`node --version`), no install step: clone the repository and run
+// `./bin/testenv help`.
+//
+"use strict";
+
+const path = require("node:path");
+const { pathToFileURL } = require("node:url");
+
+const cli = path.join(__dirname, "..", "scripts", "cli.mjs");
+
+import(pathToFileURL(cli).href)
+  .then((module) => module.main(process.argv.slice(2)))
+  .then((code) => {
+    process.exitCode = code;
+  })
+  .catch((error) => {
+    // A crash here is not misuse: the CLI never got far enough to decide what went wrong.
+    process.stderr.write(`testenv: ${error && error.stack ? error.stack : error}\n`);
+    process.exitCode = 1;
+  });

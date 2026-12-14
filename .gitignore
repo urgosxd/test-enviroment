@@ -1,0 +1,33 @@
+# Output, never source. Every pattern here must describe something THIS clone produces.
+
+# Collected run output: the seeded Stack id and the scenario's own JUnit report. `up` and
+# `scenario` write here, per run id.
+artifacts/
+
+# Node dependency trees, at every depth a case or a script could grow one.
+node_modules/
+**/node_modules/
+
+# Agent-harness cache. Not source.
+.atl/
+
+# Clone mode (`REPO_MODE=clone`): the per-run clones of the product checkouts, materialized from
+# the pair's declared refs. Derived, and never a source of truth about what is tested.
+runs/
+
+# THE RUN'S WORK DIRECTORY. `scripts/run-profile.mjs` derives `workdir` (the default lane) or
+# `workdir/<project>` (every other run id) at THIS root, `scripts/compose.sh` creates it before
+# Docker does (so the bind-mount target is not created as root), and the pair's includes mount
+# `${TESTENV_ROOT}/${RUN_WORKDIR}`. The corpus, the provider-mode file and the miss diagnostics are
+# run state: regenerable, so `git status` must not report them.
+workdir/*
+!workdir/.gitkeep
+workdir/provider-mode
+
+# The pair's env files ARE committed in the PAIR's repository (fake seeded passwords, a fake
+# provider key). Only local overrides are ignored, and these patterns carry NO separator so they
+# match at every depth.
+.env.test.backend.local
+.env.test.frontend.local
+
+*.log
