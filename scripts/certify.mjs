@@ -76,6 +76,36 @@
  * two distinct stamps: "cannot prove this image came from these bytes". The anti-pattern this stops
  * is a certificate describing an image older than the code it names.
  *
+ * ## RETENTION IS GOVERNED BY THE RECORDS, and it is the one destructive act here
+ *
+ * `record` PRUNES, before it writes its record, the images of THIS PAIR'S OWN BUILT REPOSITORIES that
+ * no record under the pair's `evidence/` names. Four rules, and each is a refusal to guess:
+ *
+ *   1. WHICH IMAGES ARE THIS PAIR'S comes from the RENDERED COMPOSE MODEL — every service that
+ *      declares a `build`, and the repository its `image:` renders. No repository name is spelled in
+ *      this file, because the pair owns those names and the model is the one source. A pulled image
+ *      (`pgvector/…`, `postgres:…`) declares no build, so it is never a candidate.
+ *   2. WHICH IMAGES ARE NAMED is read from EVERY record under `evidence/` — every feature, never only
+ *      this one. A record NAMES an image by EVERY name it carries: its `images[].id` AND its
+ *      `images[].image` when both are there (a record that carries both protects both, so an image
+ *      re-tagged onto that ref is still protected), and whichever one it carries when it carries one.
+ *   3. THE PRUNE IS ALL-OR-NOTHING: if ANY record cannot be read (invalid JSON, `images` that is not an
+ *      array) or the directory cannot be listed, it removes NOTHING — not even the images it could
+ *      have proven safe — and prints ONE line naming the record. A record nobody can read might name
+ *      any image, so a partial prune would be a guess about evidence.
+ *   4. THE IMAGES THIS RUN JUST VERIFIED ARE EXEMPT. The record that will name them does not exist
+ *      until this phase writes it, so a prune that read only the records would delete its own subject.
+ *
+ * Every removal is PRINTED with the image's `repository:tag` and its id, and a closing line states the
+ * count — including the run that removed nothing because every image is spoken for. It NEVER removes a
+ * volume, a container, a network, a record, an image a record names, or an image outside the pair's
+ * built repositories; there is no general garbage collection here. And it never changes the verdict:
+ * an unreadable record is a reason for this run to delete nothing, never a refusal to certify.
+ *
+ * Every image act goes through ONE door (`scripts/image-door.sh`, beside the compose door) — listed,
+ * inspected and removed — so there is no second place in this repository that talks to Docker about
+ * images, and that door refuses anything that is not an image.
+ *
  * ## Where the record lives, and who owns it
  *
  * In the PAIR repository, at `evidence/<feature>/certificate.json` and `certificate.txt`: the pair
@@ -132,6 +162,7 @@ import { fileURLToPath } from "node:url";
 
 import { profile } from "./run-profile.mjs";
 import { resolvePairRoot, withoutInheritedGitContext } from "./pack.mjs";
+import { tagOfImage } from "./image-tag.mjs";
 import { CLEAN_UNTRACKED_DIGEST, gitText, resolve, treeIdentity } from "./repositories.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -293,6 +324,25 @@ function relativeTo(root, absolute) {
 
 function firstLine(error) {
   return String(error?.message ?? error).split("\n")[0];
+}
+
+/**
+ * A reader whose answer is computed once and reused: two callers, one answer.
+ *
+ * Per INVOCATION and not per module, so nothing is cached across two runs of `main` in one process (a
+ * case that runs the phases twice must see two renders), and a failure is NOT cached: a reader that
+ * threw did not answer, so the next caller asks again.
+ */
+function once(compute) {
+  let answered = false;
+  let value;
+  return () => {
+    if (answered !== true) {
+      value = compute();
+      answered = true;
+    }
+    return value;
+  };
 }
 
 // ---------------------------------------------------------------------------------------
@@ -731,23 +781,99 @@ function composeModel() {
   }
 }
 
-/** One image's labels, as the compose render labelled them. Unreadable is `null`, never `{}`. */
-function labelsOf(image) {
-  const result = spawnSync("docker", ["image", "inspect", "--format", "{{json .Config.Labels}}", image], { encoding: "utf8" });
-  if (result.error !== undefined || result.status !== 0) return null;
-  try {
-    return JSON.parse(result.stdout.trim() === "" ? "null" : result.stdout.trim());
-  } catch {
-    return null;
-  }
+/** The repository of an image reference: the ref without its tag, never a guess about a port. */
+function repositoryOfImage(image) {
+  const text = String(image ?? "").trim();
+  if (text === "") return "";
+  const tag = tagOfImage(text);
+  return tag === undefined ? text : text.slice(0, text.length - tag.length - 1);
 }
 
-/** One image's id, for the record. Unreadable is `undefined`, never a guess. */
-function imageIdOf(image) {
-  const result = spawnSync("docker", ["image", "inspect", "--format", "{{.Id}}", image], { encoding: "utf8" });
-  if (result.error !== undefined || result.status !== 0) return undefined;
-  const id = result.stdout.trim();
-  return id === "" ? undefined : id;
+/**
+ * WHICH IMAGES ARE THIS PAIR'S, derived from the RENDERED COMPOSE MODEL and from nothing else.
+ *
+ * Every service that declares a `build` owns an image, and the image it renders names the repository
+ * that image belongs to: `testenv/llmwiki:<tag>` is `testenv/llmwiki`. The answer is a SET, because two
+ * services of one component build one repository under two names (`llmwiki` and `migrate-llmwiki`), and
+ * it is SORTED, so a deletion list does not depend on the model's key order.
+ *
+ * Nothing here spells a repository: the pair owns those names (`compose/*.include.yml`), and a pair
+ * that renames a service or an image moves one compose file and this reader follows. A PULLED image
+ * declares no build (`db-llmwiki` renders `pgvector/pgvector:pg16` and builds nothing), so it is never
+ * a candidate for removal — which is the whole reason this is derived rather than guessed.
+ *
+ * @param {object} model the rendered compose model (`docker compose config --format json`)
+ * @returns {string[]} the repositories this pair builds, sorted
+ */
+export function builtRepositories(model) {
+  const repositories = new Set();
+  for (const service of Object.values(model?.services ?? {})) {
+    if (service === null || typeof service !== "object" || service.build === undefined) continue;
+    const image = typeof service.image === "string" ? service.image : "";
+    if (image.trim() === "") continue;
+    const repository = repositoryOfImage(image);
+    if (repository !== "") repositories.add(repository);
+  }
+  return [...repositories].sort();
+}
+
+/**
+ * ONE DOOR FOR IMAGE ACTS (`scripts/image-door.sh`): run one subcommand, or answer why it could not.
+ *
+ * The door's own sentence is passed through rather than re-worded, so a refusal a human reads is the
+ * sentence the door wrote about the object it looked at, and this file keeps no second vocabulary for
+ * images. Nothing throws here: a caller decides whether a failure is a refusal (`stamps`) or a reason
+ * not to delete anything (`record`'s prune).
+ */
+function doorCommand(args) {
+  const door = path.join(ROOT, "scripts", "image-door.sh");
+  const result = spawnSync(door, args, { cwd: ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  if (result.error !== undefined) return { ok: false, reason: `the image door could not be run (${result.error.message})` };
+  if (result.status !== 0) {
+    const sentence = String(result.stderr ?? "")
+      .split("\n")
+      .filter((line) => line.trim() !== "")
+      .pop();
+    return { ok: false, reason: sentence === undefined ? `the image door exited ${result.status}` : sentence };
+  }
+  return { ok: true, stdout: String(result.stdout ?? "") };
+}
+
+/**
+ * The door's `list`: the images of THESE repositories, each as `{repository, image, id, labels}`.
+ *
+ * One line per image is `<repository>:<tag>\t<id>\t<labels as JSON>` (the door's header states the
+ * shape and why the labels belong to it). A line that does not split into those three fields, or whose
+ * labels are not JSON, is DROPPED rather than guessed at — which is not a silent pass: the image then
+ * carries no `testenv.stamp.component` label as far as `stamps` is concerned, and that is the "cannot
+ * prove this image came from these bytes" refusal.
+ */
+function imagesOfRepositories(repositories) {
+  if (repositories.length === 0) return { ok: true, images: [] };
+  const listed = doorCommand(["list", ...repositories]);
+  if (listed.ok !== true) return listed;
+
+  const images = [];
+  for (const line of listed.stdout.split("\n")) {
+    if (line === "") continue;
+    const fields = line.split("\t");
+    if (fields.length !== 3) continue;
+    const [image, id, labels] = fields;
+    let parsed;
+    try {
+      parsed = JSON.parse(labels);
+    } catch {
+      continue;
+    }
+    images.push({ repository: repositoryOfImage(image), image, id, labels: parsed === null || typeof parsed !== "object" ? null : parsed });
+  }
+  return { ok: true, images };
+}
+
+/** The door's `remove`: ONE image, by id. The door refuses anything that is not an image. */
+function removeOneImage(id) {
+  const removed = doorCommand(["remove", id]);
+  return removed.ok === true ? { ok: true } : removed;
 }
 
 /**
@@ -755,29 +881,182 @@ function imageIdOf(image) {
  *
  * WHICH images are read comes from the compose model itself: every service that DECLARES a build, and
  * the image that service renders. No image name is spelled here, so a pair that renames a service or
- * an image moves one compose file and this reader follows. A service whose image cannot be inspected,
- * or whose labels carry no `testenv.stamp.component`, contributes NO entry — which is not a silent
- * pass: the component it belonged to then has no stamp, and that is the "cannot prove" refusal.
+ * an image moves one compose file and this reader follows.
+ *
+ * The labels and the ids come from the DOOR's `list`, filtered down to the refs the model declares: an
+ * older tag of the same repository is a real image with a real stamp, and taking every image of the
+ * repository would make two dirty states of one component look like "two distinct stamps" — the `local`
+ * overwrite this feature removed, re-entering as a false refusal. A model-declared image the door does
+ * not have contributes NO entry, which is not a silent pass: the component it belonged to then has no
+ * stamp, and that is the "cannot prove" refusal.
+ *
+ * @param {object} model the rendered compose model
+ * @param {(repositories: string[]) => ({ok: true, images: object[]}|{ok: false, reason: string})} listImages
+ *   the door's `list`, injectable so the reader is provable without Docker
+ * @returns {{component: string, image: string, id: string, head: string, diff: string}[]}
+ * @throws {Refusal} exit 1 when the door cannot list this pair's images: a door that did not answer is
+ *   not a set of unlabelled images, and saying the latter would blame the images for a failure of the
+ *   question
  */
-function stampsFromImages() {
-  const model = composeModel();
+export function stampsFromImages(model, listImages) {
+  const listed = listImages(builtRepositories(model));
+  if (listed.ok !== true) {
+    throw new Refusal(`certify: cannot prove this image came from these bytes — ${listed.reason}`, 1);
+  }
+  const byRef = new Map(listed.images.map((one) => [one.image, one]));
+
   const entries = [];
-  for (const service of Object.values(model.services ?? {})) {
+  for (const service of Object.values(model?.services ?? {})) {
     if (service === null || typeof service !== "object" || service.build === undefined) continue;
     const image = typeof service.image === "string" ? service.image : "";
     if (image === "") continue;
-    const labels = labelsOf(image);
-    const component = labels?.[STAMP_LABEL.component];
+    const found = byRef.get(image);
+    if (found === undefined) continue;
+    const component = found.labels?.[STAMP_LABEL.component];
     if (typeof component !== "string" || component === "") continue;
     entries.push({
       component,
       image,
-      id: imageIdOf(image),
-      head: labels[STAMP_LABEL.head] ?? "unknown",
-      diff: labels[STAMP_LABEL.diff] ?? "unknown",
+      id: found.id,
+      head: found.labels[STAMP_LABEL.head] ?? "unknown",
+      diff: found.labels[STAMP_LABEL.diff] ?? "unknown",
     });
   }
   return entries;
+}
+
+// ---------------------------------------------------------------------------------------
+// Retention: the records govern which images survive
+// ---------------------------------------------------------------------------------------
+
+/**
+ * EVERY image the pair's records NAME, read from every record under `evidence/` — every feature.
+ *
+ * A record NAMES an image by EVERY name it carries: its `images[].id` (the exact bytes) AND its
+ * `images[].image` (the ref, which is also an identity now that the tag is the tree) — both when the
+ * record carries both, and whichever one it carries when it carries only one. The two are read
+ * INDEPENDENTLY on purpose: a record written by this program carries both, and a reader that fell
+ * back from the id to the ref (`else if`) would leave the ref unprotected, so an image re-tagged onto
+ * that same ref could be removed on the strength of a record that names it by both of its names.
+ *
+ * THREE STATES ARE `ok: false` AND THEY ARE ALL THE SAME ANSWER, because the caller may not prune:
+ * the directory cannot be listed (including the case where it does not exist — a directory nobody could
+ * look at is not an empty one), a `certificate.json` exists and cannot be parsed, or its `images` is not
+ * an array. A directory holding no `certificate.json` is not a record and is skipped: the convention is
+ * `evidence/<feature>/certificate.json`, and `evidence/README.md` is a file, not a record.
+ *
+ * Every image act needs a reader that REPORTS failure rather than answering an empty set, because the
+ * empty set would mean "no record names anything" — the answer that deletes the most.
+ *
+ * @param {string} directory the pair's `evidence/` directory
+ * @param {string} [label] how that directory is spelled in a sentence (`evidence`)
+ * @returns {{ok: true, names: Set<string>, records: number}|{ok: false, reason: string}}
+ */
+export function recordNamesUnder(directory, label = "evidence") {
+  let listed;
+  try {
+    listed = readdirSync(directory, { withFileTypes: true });
+  } catch (error) {
+    return { ok: false, reason: `${label}/ cannot be listed (${firstLine(error)})` };
+  }
+
+  const names = new Set();
+  let records = 0;
+  for (const entry of listed) {
+    if (entry.isDirectory() !== true) continue;
+    const file = path.join(directory, entry.name, "certificate.json");
+    if (existsSync(file) !== true) continue;
+    const located = `${label}/${entry.name}/certificate.json`;
+    let record;
+    try {
+      record = JSON.parse(readFileSync(file, "utf8"));
+    } catch (error) {
+      return { ok: false, reason: `${located} cannot be read (${firstLine(error)})` };
+    }
+    if (!Array.isArray(record?.images)) return { ok: false, reason: `${located} carries no \`images\` array` };
+    records += 1;
+    for (const image of record.images) {
+      if (image === null || typeof image !== "object") continue;
+      // BOTH NAMES, INDEPENDENTLY. `else if` here would make the id shadow the ref, and the page
+      // promises that "an image any record names" is never removed — a record this program wrote
+      // carries BOTH, so the narrower reader was strictly weaker than the sentence it implements.
+      if (typeof image.id === "string" && image.id !== "") names.add(image.id);
+      if (typeof image.image === "string" && image.image !== "") names.add(image.image);
+    }
+  }
+  return { ok: true, names, records };
+}
+
+/**
+ * THE PRUNE: remove the images of this pair's built repositories that no record names.
+ *
+ * It returns LINES instead of printing them, so the phase that decided to prune is the one place the
+ * output is ordered — and it never throws, never changes a verdict and never removes anything it could
+ * not first prove safe. Every reason not to prune is a line that names it:
+ *
+ *   * a record that cannot be read, or a directory that cannot be listed, stops the WHOLE prune;
+ *   * an image a record names is kept, whatever its tag says — a retired tag is still a record's
+ *     evidence and the ids in it are the only names of bytes nobody else can rebuild;
+ *   * an image OUTSIDE the pair's built repositories is never a candidate, so a database image and every
+ *     other pulled image is out of reach by construction;
+ *   * the images THIS run verified are exempt, because the record that names them is written after this
+ *     call (`pruneBeforeRecord` order, stated in `recordPhase`).
+ *
+ * @param {{model: object, entries: object[], readers: {names: Function, list: Function, remove: Function}}} input
+ * @returns {{lines: string[], removed: object[], candidates: object[]}}
+ */
+export function pruneUnnamedImages({ model, entries, readers }) {
+  const lines = [];
+  const nothing = (reason) => {
+    lines.push(`certify: retained — NO image was pruned: ${reason}; an unreadable record might name any image, so a partial prune would be a guess`);
+    return { lines, removed: [], candidates: [] };
+  };
+
+  const named = readers.names();
+  if (named.ok !== true) return nothing(named.reason);
+
+  const listed = readers.list(builtRepositories(model));
+  if (listed.ok !== true) return nothing(listed.reason);
+
+  // WHAT THIS RUN JUST VERIFIED, by id AND by ref: the record names the ids, and the refs are the same
+  // images, so a door that answered a ref with another id (a rebuild between two phases) still cannot
+  // delete the image the record is about to describe.
+  const exempt = new Set();
+  for (const entry of entries) {
+    if (typeof entry.id === "string" && entry.id !== "") exempt.add(entry.id);
+    if (typeof entry.image === "string" && entry.image !== "") exempt.add(entry.image);
+  }
+
+  // A CANDIDATE MUST CARRY AN ID: the door's `list` always answers one, and an entry that lost it is not
+  // something this program may hand to `remove` — the deletion is by id, and a missing id would be a
+  // refusal from the door at best and a guess at worst.
+  const candidates = listed.images.filter(
+    (one) =>
+      typeof one.id === "string" &&
+      one.id !== "" &&
+      named.names.has(one.id) !== true &&
+      named.names.has(one.image) !== true &&
+      exempt.has(one.id) !== true &&
+      exempt.has(one.image) !== true,
+  );
+
+  const removed = [];
+  for (const one of candidates) {
+    const outcome = readers.remove(one.id);
+    if (outcome.ok === true) {
+      removed.push(one);
+      lines.push(`certify: removed ${one.image} id=${one.id} — no record under the pair's evidence/ names it`);
+      continue;
+    }
+    lines.push(`certify: NOT removed ${one.image} id=${one.id} — ${outcome.reason}`);
+  }
+
+  if (candidates.length === 0) {
+    lines.push("certify: retained every image — nothing of this pair's naming is unnamed by a record, so nothing was removed");
+  } else {
+    lines.push(`certify: pruned ${removed.length} of ${candidates.length} image(s) that no record names`);
+  }
+  return { lines, removed, candidates };
 }
 
 // ---------------------------------------------------------------------------------------
@@ -917,12 +1196,29 @@ function recordPhase({ argv, context, out, err }) {
   });
   if (refusal !== null) throw refusal;
 
+  // THE ONE DESTRUCTIVE ACT OF THIS PROGRAM, and its position is part of the proof.
+  //
+  // AFTER the stamp comparison (above): a run whose images cannot be proven to be these bytes never
+  // reaches this line, so nothing is deleted on behalf of a record that will not be written. AFTER the
+  // artifact and displacement checks (above): a run that writes no record deletes nothing either. BEFORE
+  // `writeEvidence` (below): the record of THIS run NAMES its own images only once it exists, which is
+  // why the prune exempts the images this run just verified (`entries`) — they are inside the pair's own
+  // repositories and no record names them yet.
+  const retained = pruneUnnamedImages({
+    model: context.model(),
+    entries,
+    readers: { names: context.recordNames, list: context.listImages, remove: context.removeImage },
+  });
+
   writeEvidence(directory, composed.json, composed.text);
   const lines = [];
   lines.push(`certify: recorded ${located} (sha256 ${sha256(composed.json)}) and evidence/${feature}/certificate.txt`);
   lines.push(
     `certify: verdict ${composed.record.verdict} — mode ${decision.mode}${decision.localOnly ? " (LOCAL-ONLY)" : ""}, publishable: ${decision.publishable}`,
   );
+  // THE REMOVALS ARE PRINTED AFTER THE RECORD LINE, and they are printed as they happened: the record
+  // line is the phase's own outcome, and a deletion nobody can see is a deletion nobody can audit.
+  lines.push(...retained.lines);
   out.write(`${lines.join("\n")}\n`);
   return composed.record.verdict === "CERTIFIED" ? 0 : 1;
 }
@@ -937,6 +1233,7 @@ function recordPhase({ argv, context, out, err }) {
  * @param {string[]} argv `plan` | `stamps` | `record --scenario-exit <n>`
  * @param {{out?: object, err?: object, env?: object, identities?: Function, pairIdentity?: Function,
  *          stamps?: Function, tool?: Function, artifact?: Function, pairRoot?: Function,
+ *          model?: Function, listImages?: Function, removeImage?: Function, recordNames?: Function,
  *          now?: Function}} [io] every
  *   reader is injectable, which is what lets the unit cases prove the refusals without Docker, the
  *   network or a writable product checkout
@@ -947,6 +1244,12 @@ export function main(argv, io = {}) {
   const err = io.err ?? process.stderr;
   const env = io.env ?? process.env;
 
+  // THE MODEL IS RENDERED AT MOST ONCE PER PROCESS. Two readers ask for it — the stamp reader (which
+  // service carries which image) and the retention reader (which repositories this pair owns) — and
+  // they must be answering about ONE render, because a model that moved between the two questions
+  // would let the prune delete a repository the stamp reader was still proving.
+  const model = io.model ?? once(composeModel);
+
   const context = {
     env,
     workingTree: env.CERTIFY_WORKING_TREE === "1",
@@ -954,7 +1257,10 @@ export function main(argv, io = {}) {
     now: io.now ?? (() => new Date().toISOString()),
     identities: io.identities ?? identitiesNow,
     pairIdentity: io.pairIdentity ?? pairIdentityNow,
-    stamps: io.stamps ?? stampsFromImages,
+    model,
+    stamps: io.stamps ?? (() => stampsFromImages(model(), context.listImages)),
+    listImages: io.listImages ?? imagesOfRepositories,
+    removeImage: io.removeImage ?? removeOneImage,
     tool: io.tool ?? toolNow,
     pairDirectory: io.pairRoot ?? pairDirectoryNow,
     artifact:
@@ -964,6 +1270,10 @@ export function main(argv, io = {}) {
         return findScenarioArtifact({ root: ROOT, artifactsPath: run.RUN_ARTIFACTS_PATH });
       }),
   };
+  // The records live where this program WRITES them: the pair's `evidence/`, derived through the pair
+  // selector and never spelled. Read through the same directory the record is written into, so a
+  // reader cannot bless an image on the strength of a record from another pair.
+  context.recordNames = io.recordNames ?? (() => recordNamesUnder(path.join(context.pairDirectory(), "evidence")));
 
   const [phase = "", ...rest] = argv;
   try {

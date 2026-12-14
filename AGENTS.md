@@ -54,9 +54,16 @@ rules can only answer for a layout that has them.
   destroying a schema). Do not add a sixth to serve a single investigation.
 - **`./bin/testenv` is the only entry point** for those verbs. Do not teach a human to type `make`;
   the Makefile is the mechanism behind the CLI and has no help surface of its own.
-- **Every docker command goes through `scripts/compose.sh`.** The pair's includes declare their
-  inputs with no fallback, so a bypassing invocation cannot render — that is the enforcement, do not
-  weaken it by adding defaults to the includes.
+- **Two doors, one job each: compose acts go through `scripts/compose.sh`, image acts through
+  `scripts/image-door.sh`.** A COMPOSE command that bypasses `compose.sh` cannot render, because the
+  pair's includes declare their inputs with no fallback — that is the enforcement, do not weaken it by
+  adding defaults to the includes. An IMAGE command that bypasses `image-door.sh` is the same defect in
+  the other half: the door is the one place images are listed, inspected or removed, it refuses
+  anything that is not an image (a container, a volume and a network are refused by name), and
+  `certify` reads its stamp labels and its image ids through it. They are two doors and not one because
+  an image act renders no compose model and needs no run identity — one door for both would make a
+  label lookup fail on a machine whose pair descriptor is missing — and because a door that does two
+  jobs is a door whose refusals have to be read twice.
 - **`down` never removes a volume.** A run's schema took a migration to build; a stray `down` must not
   be able to destroy it. Volumes are removed by a human, deliberately.
 - **Readiness is Docker's health status**, through `scripts/wait-healthy.sh`. No sleeps, and no

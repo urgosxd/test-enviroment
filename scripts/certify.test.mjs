@@ -36,7 +36,18 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import os from "node:os";
 import path from "node:path";
 
-import { main, composeRecord, findScenarioArtifact, LOCAL_ONLY_REASON, NOT_COVERED, PAIR_NAME, SCHEMA } from "./certify.mjs";
+import {
+  main,
+  composeRecord,
+  findScenarioArtifact,
+  LOCAL_ONLY_REASON,
+  NOT_COVERED,
+  PAIR_NAME,
+  SCHEMA,
+  builtRepositories,
+  stampsFromImages,
+  recordNamesUnder,
+} from "./certify.mjs";
 import { treeIdentity, headTreeHash, CLEAN_DIFF_HASH, CLEAN_UNTRACKED_DIGEST } from "./repositories.mjs";
 import { parse, main as cliMain, commandHelp, FLAGS } from "./cli.mjs";
 
@@ -112,7 +123,16 @@ function call(argv, options = {}) {
   return { code, out: out.join(""), err: err.join("") };
 }
 
-/** The io a normal phase call gets: figures injected, the pair and the clock pinned. */
+/**
+ * The io a normal phase call gets: figures injected, the pair and the clock pinned.
+ *
+ * THE RETENTION READERS ARE INJECTED HERE TOO, and for the same reason as the stamps: the prune asks
+ * the image door and the pair's `evidence/` about real objects, and no case in this file may reach
+ * Docker. The door answers "this pair owns no image" unless a case replaces it; the RECORD reader is
+ * NOT injected, because it reads the scratch pair this helper already pins — so every case in this
+ * file exercises the real reader against a real `evidence/` directory, and a case about records writes
+ * them where the production code will look.
+ */
 function io(pairRoot, identities, overrides = {}) {
   return {
     env: {},
@@ -123,6 +143,9 @@ function io(pairRoot, identities, overrides = {}) {
     pairRoot: () => pairRoot,
     now: () => "2026-01-02T03:04:05Z",
     artifact: () => ({ path: "artifacts/testenv/20260102T030405Z/scenario-all-junit.xml", sha256: "sha256:abc123" }),
+    model: () => ({ services: {} }),
+    listImages: () => ({ ok: true, images: [] }),
+    removeImage: () => ({ ok: true }),
     ...overrides,
   };
 }
@@ -1189,4 +1212,347 @@ test("composeRecord renders one record twice, and the page ends with the verdict
   assert.equal(lines[lines.length - 1], `verdict: ${parsed.verdict}`);
   assert.ok(composed.text.includes(parsed.feature));
   for (const image of parsed.images) assert.ok(composed.text.includes(image.image));
+});
+
+// ---------------------------------------------------------------------------------------
+// S2 — D5b: RETENTION IS GOVERNED BY THE RECORDS
+//
+// The prune is the FIRST destructive act `certify` performs, so every case here asserts the three
+// things that make a deletion a record instead of a side effect: WHICH image went (by tag and id, on
+// the run's own output), WHICH image stayed, and that a prune which cannot read every record removes
+// NOTHING AT ALL — not the images it could have proven safe.
+//
+// No case touches Docker and no case touches the real pair: the door arrives through `io` as a fake
+// that answers the door's OWN interface (`listImages` / `removeImage`), and the records are real files
+// under a scratch pair's `evidence/`, read by the real reader.
+// ---------------------------------------------------------------------------------------
+
+const OWN_TAG_BACKEND = "d5173379e8be-1111111111111111";
+const OWN_TAG_FRONTEND = "eb5a430c5dcd-2222222222222222";
+const OWN_STALE_TAG = "0123456789ab-deadbeefdeadbeef";
+
+/**
+ * A RENDERED compose model in the shape the prune reads: every service that declares a `build` is this
+ * pair's, `llmwiki` and `migrate-llmwiki` are ONE repository under two services, and `db-llmwiki` is a
+ * PULLED image that declares no build — so it is never a candidate, whatever no record says.
+ */
+const MODEL = () => ({
+  services: {
+    "db-llmwiki": { image: "pgvector/pgvector:pg16" },
+    llmwiki: { build: ".", image: `testenv/llmwiki:${OWN_TAG_BACKEND}` },
+    "migrate-llmwiki": { build: ".", image: `testenv/llmwiki:${OWN_TAG_BACKEND}` },
+    server: { build: "../AgentDocumentor", image: `testenv/agentdoc-server:${OWN_TAG_FRONTEND}` },
+    web: { build: "../AgentDocumentor", image: `testenv/agentdoc-web:${OWN_TAG_FRONTEND}` },
+  },
+});
+
+/** The repositories that model says this pair BUILDS: two services of one component are one repository. */
+const OWN_REPOSITORIES = ["testenv/agentdoc-server", "testenv/agentdoc-web", "testenv/llmwiki"];
+
+const imageId = (letter) => `sha256:${letter.repeat(64)}`;
+
+/** One image as the door's `list` answers it: its repository, its ref, its id, its labels. */
+function doorImage(repository, tag, id, labels = {}) {
+  return { repository, image: `${repository}:${tag}`, id, labels };
+}
+
+/** The images THIS run just verified: stamped like real ones, and inside the pair's own repositories. */
+const RUN_IMAGES = () => [
+  doorImage("testenv/llmwiki", OWN_TAG_BACKEND, imageId("d"), {
+    "testenv.stamp.component": "backend",
+    "testenv.stamp.head": BACKEND_HEAD,
+    "testenv.stamp.diff": CLEAN_DIFF_HASH,
+  }),
+  doorImage("testenv/agentdoc-web", OWN_TAG_FRONTEND, imageId("e"), {
+    "testenv.stamp.component": "frontend",
+    "testenv.stamp.head": FRONTEND_HEAD,
+    "testenv.stamp.diff": CLEAN_DIFF_HASH,
+  }),
+];
+
+/** The stamps of those images, as the phase resolves them from the labels. */
+const RUN_STAMPS = () =>
+  RUN_IMAGES().map((one) => ({
+    component: one.labels["testenv.stamp.component"],
+    image: one.image,
+    id: one.id,
+    head: one.labels["testenv.stamp.head"],
+    diff: one.labels["testenv.stamp.diff"],
+  }));
+
+/**
+ * A fake daemon behind the door's REAL interface: it answers only for the repositories it is asked
+ * about — exactly as `docker image ls --filter reference=<repository>:*` does — and it RECORDS what it
+ * was asked and what it removed, so "never a candidate" is a fact about the question and not about the
+ * answer.
+ */
+function fakeDoor(images) {
+  const asked = [];
+  const removed = [];
+  return {
+    asked,
+    removed,
+    listImages: (repositories) => {
+      asked.push([...repositories]);
+      return { ok: true, images: images.filter((one) => repositories.includes(one.repository)) };
+    },
+    removeImage: (id) => {
+      removed.push(id);
+      return { ok: true };
+    },
+  };
+}
+
+/** A record where the pair keeps it. A string is written verbatim, so an unreadable one can be a fixture. */
+function writeRecord(pair, feature, record) {
+  const directory = path.join(pair, "evidence", feature);
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(path.join(directory, "certificate.json"), typeof record === "string" ? record : JSON.stringify(record, null, 2));
+}
+
+/** A record that names exactly these images, in the shape the pair's own records carry. */
+const recordNaming = (images) => ({ schema: SCHEMA, feature: "an-older-feature", images });
+
+/** One `record` run whose prune answers through the fake door. */
+function pruneRun(t, { images, records = {}, doorOverrides = {}, ioOverrides = {}, scenarioExit = "0" }) {
+  const pair = scratchPair(t);
+  for (const [feature, record] of Object.entries(records)) writeRecord(pair, feature, record);
+  if (Object.keys(records).length === 0) mkdirSync(path.join(pair, "evidence"), { recursive: true });
+  const door = fakeDoor(images);
+  const run = call(
+    ["record", "--scenario-exit", scenarioExit],
+    io(pair, CLEAN(), {
+      env: { CERTIFY_FEATURE: "two-agents" },
+      model: MODEL,
+      listImages: door.listImages,
+      removeImage: door.removeImage,
+      ...doorOverrides,
+      ...ioOverrides,
+    }),
+  );
+  return { pair, door, run };
+}
+
+test("S2/D5b(a): an image this pair built that NO record names is REMOVED, and the removal is PRINTED with its tag and its id", (t) => {
+  const stale = doorImage("testenv/llmwiki", OWN_STALE_TAG, imageId("a"));
+  const { pair, door, run } = pruneRun(t, { images: [stale], records: { "an-older-feature": recordNaming([]) } });
+
+  assert.equal(run.code, 0, run.err);
+  // THE ONE DELETION, by id: the door is the only thing that removes, and it was asked for this one.
+  assert.deepEqual(door.removed, [stale.id], "the unnamed image is the one removed");
+  // AND IT IS LOUD: the tag and the id, because an image id alone is unreadable to a human and a tag
+  // alone does not say which build of it.
+  assert.ok(run.out.includes(`certify: removed ${stale.image} id=${stale.id}`), `the removal names the tag and the id: ${run.out}`);
+  assert.match(run.out, /certify: pruned 1 of 1 image\(s\) that no record names/, "and the closing line states the count");
+  // The record of THIS run is still written: the prune is not a refusal about the certification.
+  assert.equal(recordAt(pair, "two-agents").verdict, "CERTIFIED");
+});
+
+test("S2/D5b(b): an image a record names SURVIVES on the same run, and the id and the ref are both names", (t) => {
+  const named = doorImage("testenv/llmwiki", OWN_TAG_BACKEND, imageId("b"));
+  const unnamed = doorImage("testenv/llmwiki", OWN_STALE_TAG, imageId("c"));
+
+  // ONE NAMED, ONE UNNAMED, IN THE SAME LIST: the named one protects itself and nothing protects the
+  // other. Half of this pair of facts would prove only a wish (S2 rules: prove an exclusion with the
+  // case it must exclude AND the case it must not).
+  const first = pruneRun(t, {
+    images: [named, unnamed],
+    records: { "an-older-feature": recordNaming([{ component: "backend", image: named.image, id: named.id }]) },
+  });
+  assert.equal(first.run.code, 0, first.run.err);
+  assert.deepEqual(first.door.removed, [unnamed.id], "the record names the first image by its id, so only the second goes");
+  assert.equal(first.run.out.includes(named.id), false, "the surviving image is not printed as removed");
+  assert.ok(first.run.out.includes(`certify: removed ${unnamed.image} id=${unnamed.id}`));
+  assert.match(first.run.out, /certify: pruned 1 of 1 image/);
+
+  // AN OLDER RECORD MAY CARRY ONLY `image`, and it still names it: a reader that demanded `id` would
+  // drop the protection of every record written before ids were there.
+  const second = pruneRun(t, {
+    images: [named, unnamed],
+    records: { "an-older-feature": recordNaming([{ component: "backend", image: named.image }]) },
+  });
+  assert.equal(second.run.code, 0, second.run.err);
+  assert.deepEqual(second.door.removed, [unnamed.id], "a record carrying only the image ref still names it");
+
+  // A RECORD THAT CARRIES BOTH NAMES PROTECTS BOTH. THIS is the reader's breadth, and it is not visible
+  // in either run above: a record written by THIS program carries `id` AND `image`, and a reader that
+  // fell back from the id to the ref (`else if`) protected only the id — so an image re-tagged onto the
+  // ref the record names was removable, while `certify --help` promises that an image any record names
+  // is never removed. The two names are read INDEPENDENTLY, and this is the case that says so: the same
+  // ref as the recorded image, a different id.
+  const retagged = doorImage("testenv/llmwiki", OWN_TAG_BACKEND, imageId("d"));
+  const third = pruneRun(t, {
+    images: [named, retagged],
+    records: { "an-older-feature": recordNaming([{ component: "backend", image: named.image, id: named.id, head: BACKEND_HEAD, diff: CLEAN_DIFF_HASH }]) },
+  });
+  assert.equal(third.run.code, 0, third.run.err);
+  assert.notEqual(retagged.id, named.id, "the fixture is real: the second image is different bytes under the recorded ref");
+  assert.deepEqual(third.door.removed, [], "a record carrying BOTH names protects BOTH: the id it names and the ref it names");
+  assert.match(third.run.out, /certify: retained every image/);
+});
+
+test("S2/D5b(c): ONE unreadable record makes the prune remove NOTHING, name that record, and leave the verdict alone", (t) => {
+  const safe = doorImage("testenv/llmwiki", OWN_STALE_TAG, imageId("a"));
+  const named = doorImage("testenv/agentdoc-web", OWN_TAG_FRONTEND, imageId("b"));
+
+  // TWO SHAPES OF UNREADABLE, and both are the same answer: a record nobody can parse might name any
+  // image, so not even the ones this run could prove safe may go.
+  for (const [label, broken] of [
+    ["invalid JSON", "{ this is not json"],
+    ["no images array", { schema: SCHEMA, feature: "broken", images: "none" }],
+  ]) {
+    const { pair, door, run } = pruneRun(t, {
+      images: [safe, named],
+      records: {
+        "an-older-feature": recordNaming([{ component: "frontend", image: named.image, id: named.id }]),
+        broken: broken,
+      },
+    });
+
+    assert.equal(run.code, 0, `${label}: ${run.err}`);
+    assert.deepEqual(door.removed, [], `${label}: the prune must remove NOTHING, not even the provably-safe image`);
+    assert.ok(
+      run.out.includes("evidence/broken/certificate.json"),
+      `${label}: the skip line names the unreadable record: ${run.out}`,
+    );
+    assert.equal(run.out.match(/NO image was pruned/g)?.length, 1, `${label}: ONE line says no pruning happened: ${run.out}`);
+    assert.match(run.out, /an unreadable record might name any image/);
+    // THE CERTIFICATE IS STILL WRITTEN, AND THE EXIT CODE IS UNCHANGED: an unreadable record is not a
+    // refusal of the certification — it is a reason for this run not to delete anything.
+    assert.equal(recordAt(pair, "two-agents").verdict, "CERTIFIED");
+    assert.ok(run.out.includes("certify: recorded evidence/two-agents/certificate.json"));
+  }
+});
+
+test("S2/D5b(d): an image OUTSIDE the pair's built repositories is never a candidate, however unknown to the records", (t) => {
+  const database = doorImage("pgvector/pgvector", "pg16", imageId("f"));
+  const stale = doorImage("testenv/llmwiki", OWN_STALE_TAG, imageId("a"));
+  const { door, run } = pruneRun(t, { images: [database, stale], records: { "an-older-feature": recordNaming([]) } });
+
+  assert.equal(run.code, 0, run.err);
+  // THE PROOF IS THE QUESTION, not the answer: the door was asked about this pair's own build
+  // repositories, derived from the rendered model, and about nothing else.
+  assert.deepEqual(door.asked, [OWN_REPOSITORIES], "the repositories come from every service that declares a build");
+  assert.equal(door.asked.flat().includes("pgvector/pgvector"), false, "a PULLED image's repository is never asked about");
+  assert.deepEqual(door.removed, [stale.id], "and the only removal is the pair's own unnamed image");
+});
+
+test("S2/D5b(e): the images THIS run just verified are EXEMPT, because the record names them only after it exists", (t) => {
+  // NO RECORD NAMES THEM YET — that is the state the whole exemption exists for — and they are inside
+  // the pair's built repositories, so a prune that read only the records would delete the very images
+  // the record it is about to write names.
+  const { pair, door, run } = pruneRun(t, {
+    images: RUN_IMAGES(),
+    records: { "an-older-feature": recordNaming([]) },
+    ioOverrides: { stamps: RUN_STAMPS },
+  });
+
+  assert.equal(run.code, 0, run.err);
+  assert.deepEqual(door.asked, [OWN_REPOSITORIES], "they WERE candidates: the door was asked about their repositories");
+  assert.deepEqual(door.removed, [], "and the run's own images are the ones it may not remove");
+  assert.match(run.out, /certify: retained every image/, "the run that removes nothing because everything is spoken for says so");
+  // The exemption is the record's own subject: the ids the prune spared ARE the ids the record names.
+  assert.deepEqual(
+    recordAt(pair, "two-agents").images.map((image) => image.id),
+    RUN_STAMPS().map((image) => image.id),
+  );
+});
+
+test("S2/D5b(f): an evidence directory that cannot be listed skips the WHOLE prune, with its own line", (t) => {
+  const stale = doorImage("testenv/llmwiki", OWN_STALE_TAG, imageId("a"));
+  const { pair, door, run } = pruneRun(t, {
+    images: [stale],
+    records: { "an-older-feature": recordNaming([]) },
+    doorOverrides: { recordNames: () => ({ ok: false, reason: "evidence/ cannot be listed (EACCES: permission denied, scandir '<pair>/evidence>')" }) },
+  });
+
+  assert.equal(run.code, 0, run.err);
+  assert.deepEqual(door.removed, [], "a directory nobody could look at removes nothing");
+  assert.ok(run.out.includes("certify: retained — NO image was pruned: evidence/ cannot be listed"), `the failure has its own line: ${run.out}`);
+  assert.equal(recordAt(pair, "two-agents").verdict, "CERTIFIED", "and the record is still written");
+
+  // AND THE REAL READER ANSWERS THAT WAY TOO: a path that is not a directory is not an empty one.
+  const notADirectory = path.join(scratchPair(t), "evidence");
+  writeFileSync(notADirectory, "not a directory\n");
+  const reader = recordNamesUnder(notADirectory, "evidence");
+  assert.equal(reader.ok, false, `a path that cannot be listed is retryable failure, never an empty record set: ${JSON.stringify(reader)}`);
+  assert.match(reader.reason, /^evidence\/ cannot be listed/);
+});
+
+test("S2/D5b: the pair's repositories come from the RENDERED MODEL, and the stamps are READ THROUGH the door", () => {
+  // ONE SOURCE FOR "WHICH IMAGES ARE THIS PAIR'S": every service that declares a build, and the
+  // repository its `image:` renders — never a repository name spelled in the core.
+  assert.deepEqual(builtRepositories(MODEL()), OWN_REPOSITORIES);
+  assert.equal(builtRepositories({ services: { "db-llmwiki": { image: "postgres:16" } } }).length, 0, "a service that does not build owns no image");
+
+  // THE STAMPS ARRIVE THROUGH THE SAME DOOR: `list` answers ref, id and labels, and the reader takes
+  // the component and the two stamp halves from the LABELS — one door for listing, inspecting and
+  // removing, so there is no second place to look at an image.
+  const asked = [];
+  const entries = stampsFromImages(MODEL(), (repositories) => {
+    asked.push([...repositories]);
+    return { ok: true, images: RUN_IMAGES() };
+  });
+  assert.deepEqual(asked, [OWN_REPOSITORIES]);
+  assert.deepEqual(
+    entries.map((entry) => [entry.component, entry.image, entry.id]),
+    [
+      ["backend", `testenv/llmwiki:${OWN_TAG_BACKEND}`, imageId("d")],
+      ["backend", `testenv/llmwiki:${OWN_TAG_BACKEND}`, imageId("d")],
+      ["frontend", `testenv/agentdoc-web:${OWN_TAG_FRONTEND}`, imageId("e")],
+    ],
+    "one entry per BUILD SERVICE, in the model's order, and no entry for a repository the model does not declare a build for",
+  );
+  assert.deepEqual(entries[2].head, FRONTEND_HEAD);
+  assert.deepEqual(entries[2].diff, CLEAN_DIFF_HASH);
+
+  // AN IMAGE THE MODEL DECLARES BUT THE DAEMON DOES NOT HAVE contributes NO entry — which is not a
+  // silent pass: the component then has no stamp and the existing refusal names it.
+  assert.deepEqual(stampsFromImages(MODEL(), () => ({ ok: true, images: [] })), []);
+
+  // AND A DOOR THAT CANNOT ANSWER IS A REFUSAL, not an empty set: "no image carried a label" would be
+  // a sentence about the images when the truth is a sentence about the door.
+  assert.throws(
+    () => stampsFromImages(MODEL(), () => ({ ok: false, reason: "the image door could not be listed (exit 1)" })),
+    (error) => /cannot prove this image came from these bytes/.test(error.message) && /the image door could not be listed/.test(error.message),
+  );
+});
+
+// ---------------------------------------------------------------------------------------
+// S2/D5b — the two durable probes, and each one pins a fact the other cases cannot see
+//
+// The order probe is the one that goes RED if the prune is ever moved above the stamp comparison: a
+// deletion performed on behalf of a run whose images could not be proven would be a deletion with no
+// record behind it, and every other case in this file would still pass.
+// ---------------------------------------------------------------------------------------
+
+test("S2/D5b ORDER: a run whose stamps cannot be proven asks the door for NOTHING and removes NOTHING", (t) => {
+  // THE STATE: a stale, unnamed image sits in the pair's own repository and would be pruned by any
+  // well-formed run — and the stamps cannot be proven, because this run's images carry no label at all.
+  const stale = doorImage("testenv/llmwiki", OWN_STALE_TAG, imageId("a"));
+  const { pair, door, run } = pruneRun(t, {
+    images: [stale],
+    records: { "an-older-feature": recordNaming([]) },
+    ioOverrides: { stamps: () => [] },
+  });
+
+  assert.equal(run.code, 1, run.err);
+  assert.match(run.err, /cannot prove this image came from these bytes/);
+  // THE PROOF IS THE QUESTION, NOT THE ANSWER: the door was never asked about anything, so no image
+  // could have been considered — which is what "before the prune" means for an act that deletes.
+  assert.deepEqual(door.asked, [], "the prune must not even LIST when the stamps were not proven");
+  assert.deepEqual(door.removed, [], "and nothing may be removed for a run that writes no record");
+  assert.equal(evidenceExists(pair, "two-agents"), false, "no record was written, so nothing was deleted for it");
+});
+
+test("S2/D5b: an entry the door lists WITHOUT an id is never handed to remove", (t) => {
+  // THE DEFENSIVE GUARD, pinned: `remove` takes an id, and an entry whose id did not arrive is not a
+  // candidate — the door's refusal would be a refusal at best and a guess at worst, and a deletion is
+  // not something this program may attempt on a guess. It is the "retained" branch that says so.
+  const withoutId = { repository: "testenv/llmwiki", image: `testenv/llmwiki:${OWN_STALE_TAG}`, id: "", labels: {} };
+  const { door, run } = pruneRun(t, { images: [withoutId], records: { "an-older-feature": recordNaming([]) } });
+
+  assert.equal(run.code, 0, run.err);
+  assert.deepEqual(door.removed, [], "an entry with no id is never handed to remove");
+  assert.match(run.out, /certify: retained every image/, "and the run says it retained everything rather than staying silent");
 });

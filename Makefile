@@ -16,14 +16,32 @@
 #
 # ## The invariant
 #
-# EVERY docker command goes through one entry point:
+# EVERY docker command that COMPOSES or touches an IMAGE goes through the door for its kind, and
+# never around it:
 #
 #   ./scripts/compose.sh …        (= docker compose -p <RUN_PROJECT> -f <the pair's compose file>)
+#   ./scripts/image-door.sh …     (= docker image list / inspect / rm — its subcommands are list, id, remove)
 #
-# `scripts/compose.sh` derives the run's identity (`scripts/run-profile.sh`) and resolves what is
-# built (`scripts/repos.sh`, from the pair's `repositories/manifest.yaml`), so no value is spelled
-# twice and a compose command that bypasses it cannot render at all: the pair's includes declare
-# their inputs with no fallback.
+# READINESS IS A THIRD KIND, and it is read through `scripts/wait-healthy.sh`, whose only docker call
+# is a container health inspect (`docker inspect` on a CONTAINER): it composes nothing and touches no
+# image, so neither door is its door, and it is not a way around either one — no other docker command
+# in this repository reads a container.
+#
+# COMPOSE ACTS go through `scripts/compose.sh`, which derives the run's identity
+# (`scripts/run-profile.sh`) and resolves what is built (`scripts/repos.sh`, from the pair's
+# `repositories/manifest.yaml`), so no value is spelled twice and a compose command that bypasses it
+# cannot render at all: the pair's includes declare their inputs with no fallback.
+#
+# IMAGE ACTS go through `scripts/image-door.sh`, which is the one place images are listed, inspected
+# or removed, and which REFUSES anything that is not an image — a container, a volume and a network
+# are refused by name, before any act. `certify` reads an image's stamp labels and its id through
+# that door, and the door is also what removes an image no record names; no recipe in this file
+# types a `docker image …` command of its own.
+#
+# TWO DOORS AND NOT ONE, because composing and looking at an image are different facts: only the
+# compose door needs a run identity, the pair's paths and the repository mode. Folding them would
+# make every image read depend on a pair descriptor being present, and would put two kinds of act
+# behind one surface whose refusals then have to be read twice. `AGENTS.md` states the same rule.
 #
 # ## RUN_ID
 #
