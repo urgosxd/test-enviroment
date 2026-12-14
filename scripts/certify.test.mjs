@@ -180,6 +180,51 @@ test("S1: treeIdentity records head, branch, dirty, diffHash and untracked, and 
   assert.equal(withUntracked.diffHash, second.diffHash);
 });
 
+test("S1: the two components' identities are INDEPENDENT — an untracked path in one leaves the other CLEAN", (t) => {
+  // THE TWO-AGENT CASE BINDS TWO SEPARATE TREES, so the fact a reader relies on is that one tree's
+  // uncommitted bytes cannot move the other's identity. A recorder that resolved both components
+  // through ONE listing, or reused ONE digest, would still print two plausible identities — and would
+  // certify a frontend it never looked at, which is the failure this case exists to make impossible.
+  const makeRepo = (name) => {
+    const directory = mkdtempSync(path.join(os.tmpdir(), `certify-independent-${name}-`));
+    t.after(() => rmSync(directory, { recursive: true, force: true }));
+    const git = (...args) => execFileSync("git", ["-C", directory, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    git("init", "-q");
+    git("config", "user.email", "case@example.com");
+    git("config", "user.name", "case");
+    writeFileSync(path.join(directory, `${name}.txt`), `${name} bytes\n`);
+    git("add", ".");
+    git("commit", "-q", "-m", `the ${name} bytes`);
+    return directory;
+  };
+  const backendDirectory = makeRepo("backend");
+  const frontendDirectory = makeRepo("frontend");
+
+  const backendBefore = treeIdentity("backend", backendDirectory);
+  const frontendBefore = treeIdentity("frontend", frontendDirectory);
+  for (const identity of [backendBefore, frontendBefore]) {
+    assert.equal(identity.diffHash, CLEAN_DIFF_HASH, "a clean tree hashes the empty diff");
+    assert.equal(identity.untrackedDigest, CLEAN_UNTRACKED_DIGEST, "and an empty untracked set has its constant digest");
+  }
+
+  // THE FRONTEND gains an untracked proof file — exactly the shape of the delivered two-agent case.
+  writeFileSync(path.join(frontendDirectory, "PROOF-UNTRACKED.md"), "bytes no commit carries\n");
+  const backendAfter = treeIdentity("backend", backendDirectory);
+  const frontendAfter = treeIdentity("frontend", frontendDirectory);
+
+  // THE FRONTEND MOVED, in the two fields that bind uncommitted bytes…
+  assert.equal(frontendAfter.untracked, 1, "the frontend's count moved");
+  assert.notEqual(frontendAfter.untrackedDigest, CLEAN_UNTRACKED_DIGEST, "and so did the digest that binds its content");
+  // …AND THE BACKEND IS UNTOUCHED, at the clean constant of BOTH fields — not merely at a stable value.
+  assert.deepEqual(
+    { head: backendAfter.head, diffHash: backendAfter.diffHash, untracked: backendAfter.untracked, untrackedDigest: backendAfter.untrackedDigest },
+    { head: backendBefore.head, diffHash: CLEAN_DIFF_HASH, untracked: 0, untrackedDigest: CLEAN_UNTRACKED_DIGEST },
+    "an untracked path in the frontend must not move the backend's diffHash or untrackedDigest",
+  );
+  // AND THE TWO ARE NOT THE SAME REPOSITORY BY ACCIDENT: their content digests differ.
+  assert.notEqual(backendAfter.headTreeHash, frontendAfter.headTreeHash, "two components are two trees, not one read twice");
+});
+
 test("S1: untrackedDigest moves when the CONTENT of an already-untracked file changes — the case a count cannot see", (t) => {
   const directory = mkdtempSync(path.join(os.tmpdir(), "certify-digest-content-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
@@ -841,6 +886,32 @@ test("S14: an existing certificate.json with different bytes is refused (1), nam
   assert.equal(sha256Of(readFileSync(file, "utf8")), hashBefore, "the file's sha256 is unchanged by the refused displacement");
   assert.equal(hashes[0], hashBefore, "the first hash the refusal prints IS this file's sha256");
   assert.deepEqual(readdirSync(directory).sort(), filesBefore, "the evidence directory's file list is unchanged");
+});
+
+test("S14: the displacement refusal writes each sha256 EXACTLY once", (t) => {
+  // THE DEFECT THIS PINS: `sha256()` already answers a `sha256:<hex>` string, and the sentence spelled
+  // `sha256 ${value}`, so it read `already exists with sha256 sha256:c45fb7a8…` — the claimed value
+  // was right and the label was printed twice, in the one sentence whose whole job is to let a reader
+  // tell two hashes apart. A token-only count cannot see it (the hex is intact), so the label itself
+  // is counted here.
+  const pair = scratchPair(t);
+  const directory = path.join(pair, "evidence", "two-agents");
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(path.join(directory, "certificate.json"), '{"schema":"testenv/certificate/v3","feature":"two-agents","verdict":"NOT CERTIFIED"}\n');
+
+  const refused = call(["plan"], io(pair, CLEAN(), { env: { CERTIFY_FEATURE: "two-agents" } }));
+  assert.equal(refused.code, 1, refused.err);
+
+  // TWO values, each a `sha256:<64 hex>` token, each appearing exactly ONCE.
+  const tokens = [...refused.err.matchAll(/sha256:[0-9a-f]{64}/g)].map((match) => match[0]);
+  assert.equal(tokens.length, 2, `the refusal names both values: ${refused.err}`);
+  assert.notEqual(tokens[0], tokens[1], "and they are different values, or the sentence names one hash twice");
+  for (const token of tokens) {
+    assert.equal(refused.err.split(token).length - 1, 1, `${token} is written exactly once: ${refused.err}`);
+  }
+  // NO ORPHAN LABEL: the word `sha256` appears once per value — two in the sentence, not four.
+  assert.equal((refused.err.match(/sha256/gi) ?? []).length, 2, `the label is written once per value: ${refused.err}`);
+  assert.doesNotMatch(refused.err, /sha256\s+sha256:/i, `the prefix is not doubled: ${refused.err}`);
 });
 
 test("S4: with --replace the existing record is displaced, and an identical record needs no flag", (t) => {

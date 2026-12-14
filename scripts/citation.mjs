@@ -588,12 +588,23 @@ export function cite(input, io, lines = []) {
       `the components' current tree identities cannot be resolved (${firstLine(error)}), so the uncommitted bytes this LOCAL-ONLY record describes cannot be compared with the trees it names`,
     );
   }
-  const problems = [...compareIdentities(record.components, current), ...pairProblems];
-  if (problems.length > 0) {
-    throw refuse(
-      6,
-      `${problems.join("; ")} — ${pairRule}. A LOCAL-ONLY record also describes bytes nobody else can reproduce, so it stops being citable the moment those bytes move, and the pair is compared in BOTH modes on top of that because the pair is where the assertion lives`,
+  // TWO SUBJECTS, TWO RULES, AND NEITHER BORROWS THE OTHER'S. A COMPONENT's drift is about the
+  // component's OWN identity — the uncommitted bytes a LOCAL-ONLY record describes — and the PAIR's
+  // drift is about the pair's CONTENT. One builder used to explain BOTH with the pair's sentence, so a
+  // drifted backend was told that "the pair is compared by its CONTENT": a true sentence about a tree
+  // that had not moved, printed where the reader needed the rule that had actually refused them.
+  const componentProblems = compareIdentities(record.components, current);
+  const componentRule =
+    "a COMPONENT is compared on its OWN tree identity — `head`, the tracked diff (`diffHash`), the untracked set (`untracked`) and the untracked content (`untrackedDigest`) — because a LOCAL-ONLY record describes the uncommitted bytes in those working trees, so it stops being citable the moment THOSE bytes move";
+  const reasons = [];
+  if (componentProblems.length > 0) reasons.push(`${componentProblems.join("; ")} — ${componentRule}.`);
+  if (pairProblems.length > 0) {
+    reasons.push(
+      `${pairProblems.join("; ")} — ${pairRule}. The pair is compared in BOTH modes: a component's commits still exist wherever the working trees went, but the case the certificate is about must not have moved.`,
     );
+  }
+  if (reasons.length > 0) {
+    throw refuse(6, reasons.join(" "));
   }
   const summary = current.map((identity) => `${identity.name} head ${identity.head} diffHash ${identity.diffHash} untracked ${identity.untracked}`).join("; ");
   pass(6, `both components' current tree identities match the record, and so does the pair's — which is compared in BOTH modes: ${summary}; ${pairSummary}. The pair's head is printed and NEVER compared (${pairRule})`);

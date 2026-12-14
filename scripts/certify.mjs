@@ -653,8 +653,11 @@ function displacementOf(existing, next, { replace, located, exitCode }) {
   const after = sha256(next);
   if (before === after) return null;
   if (replace) return null;
+  // EACH VALUE IS WRITTEN ONCE. `sha256()` already answers a `sha256:<hex>` string, so spelling
+  // "sha256 ${value}" printed the label twice — `already exists with sha256 sha256:c45fb7a8…` — in a
+  // sentence whose whole job is to make two hashes distinguishable by eye.
   return new Refusal(
-    `certify: ${located} already exists with sha256 ${before} and this run would write sha256 ${after} — pass --replace to displace it, because a displaced record must be an act and not a side effect`,
+    `certify: ${located} already exists with ${before} and this run would write ${after} — pass --replace to displace it, because a displaced record must be an act and not a side effect`,
     exitCode,
   );
 }

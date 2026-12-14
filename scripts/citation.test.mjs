@@ -443,6 +443,38 @@ test("S5: drift by head is REFUSED naming both heads (1)", (t) => {
   assertRefused(result, 6, [/frontend/, new RegExp(FRONTEND_HEAD), new RegExp("3".repeat(40))]);
 });
 
+test("S5: a COMPONENT's drift explains the COMPONENT's own rule, and never borrows the PAIR's", (t) => {
+  // THE DEFECT THIS PINS, measured live before the fix: `citation --local-only` on a record whose
+  // frontend `untrackedDigest` had drifted printed `frontend: untrackedDigest was … — the pair is
+  // compared by its CONTENT …`. The verdict was right and the EXPLANATION was about a different tree,
+  // which is the one kind of wrong sentence a reader cannot check: it is true, and it is not about
+  // their subject. Each subject gets its own rule, and this case asserts BOTH HALVES — the right rule
+  // present AND the other one absent — because a probe that only checked the presence would go green
+  // on the very sentence that shipped (it named `untrackedDigest` too).
+  const root = scratchRoot(t);
+  const pair = writePair(root, { mode: MODE_WORKING_TREE, identities: LOCAL() });
+  const moved = LOCAL();
+  moved[1] = { ...moved[1], untrackedDigest: `sha256:${"7".repeat(64)}` };
+  const result = citation(["--local-only"], { watch: pair.directory, env: { CITATION_CERTIFICATE: pair.json }, identities: moved });
+
+  // PRESENT: the component, the field that moved, and the COMPONENT rule — the four fields a
+  // component's identity is, and the reason its drift refuses a LOCAL-ONLY record.
+  assertRefused(result, 6, [/frontend: untrackedDigest was/, /a COMPONENT is compared on its OWN tree identity/, /`diffHash`/, /`untrackedDigest`/]);
+  // ABSENT: every phrase that belongs to the PAIR's rule. Each one was in the shipped sentence.
+  for (const pairPhrase of [/compared by its CONTENT/, /publishes records INTO the pair/, /survive its own publication/, /headTreeHash/]) {
+    assert.doesNotMatch(result.out, pairPhrase, `a COMPONENT's drift must not borrow the PAIR's explanation: ${result.out}`);
+  }
+
+  // AND WHEN BOTH SUBJECTS MOVED, each keeps its own rule — neither sentence swallows the other.
+  const both = citation(["--local-only"], {
+    watch: pair.directory,
+    env: { CITATION_CERTIFICATE: pair.json },
+    identities: moved,
+    pair: PAIR({ headTreeHash: PAIR_TREE_MOVED }),
+  });
+  assertRefused(both, 6, [/frontend: untrackedDigest was/, /a COMPONENT is compared on its OWN tree identity/, /pair: headTreeHash was/, /compared by its CONTENT/]);
+});
+
 test("S5: drift by the UNTRACKED COUNT ALONE is REFUSED — the case a head+diffHash comparison would pass", (t) => {
   const root = scratchRoot(t);
   const recorded = LOCAL();

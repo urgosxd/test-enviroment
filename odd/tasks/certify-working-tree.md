@@ -4,7 +4,7 @@ Two agents each build a feature in their own component repo. Neither has committ
 validate that the two working trees work TOGETHER before committing. So the certificate must be able
 to describe uncommitted bytes — and must stop being citable the moment those bytes stop existing.
 
-Branch: `feat/certify-working-tree`. Base: `initial` (110d110). Core has 23 tracked paths and stays legible:
+Branch: `feat/certify-working-tree`. Base: `initial` (9109ad3). Core has 23 tracked paths and stays legible:
 this feature adds two verbs and what they need, and nothing else.
 
 ## Specs
@@ -1958,3 +1958,177 @@ reflog tops (0) · `ls -la` evidence + both feature dirs (0) · `sha256sum` both
 scripts/surface-sentences.test.mjs` (**0**, 3/3) · `node --test scenarios/lib/lane.population.test.mjs`
 with the selector (**0**, 6/6). Scratch logs live in `/tmp/t4-proof5/` (`clean.log`, `wt.log`), outside
 every repository.
+
+L21 — THE FEATURE-CLOSE VERIFICATION'S THREE ADVISORIES, THE TWO REAL DEFECTS AMONG THEM, AND THE LAST
+CODE CHANGE OF THIS FEATURE. One work unit; NOT committed by it. Measured at core HEAD
+`f0dcd5c5fe178b901fb51c6da3f3bacf14209fbb`; every `./bin/testenv` invocation carried
+`TESTENV_PACK=/home/urgosxd/Desktop/ofk/pairs/llmwiki-agentdoc` (S10).
+THE VERDICT THIS ENTRY ANSWERS: the feature-close verification returned **delivered as specified** — no
+blocker — with THREE ADVISORIES. Two of them were REAL DEFECTS, and this unit fixes them, adds the three
+probes it was handed, and corrects the stale document state. After this entry's commit the records are
+re-taken and published at that head, and NO further core commit follows: this is the last code change.
+ADVISORY 1 (REAL DEFECT, FIXED HERE) — A REFUSAL THAT EXPLAINED THE WRONG SUBJECT. `citation --local-only`
+on a record whose frontend `untrackedDigest` had drifted printed `frontend: untrackedDigest was … — the
+pair is compared by its CONTENT — headTreeHash, diffHash, the untracked count and untrackedDigest — and NOT
+by its head, because this tool publishes records INTO the pair: committing one moves that head, and a
+record must survive its own publication`. The verdict was right and the EXPLANATION was about a different
+tree: it is the only kind of wrong sentence a reader cannot check, because it is true and it is not about
+their subject. The cause was one builder: `cite()`'s check 6 concatenated the component differences and the
+pair differences into one `problems` array and then appended the PAIR's sentence to whichever of them had
+fired. It is now TWO reasons with TWO rules, each appended only to its own subject's difference, joined by
+a space when both subjects moved — a component's drift explains the COMPONENT rule (`head`, the tracked
+diff, the untracked set and the untracked content, because a LOCAL-ONLY record describes the uncommitted
+bytes in those working trees), and only the pair's drift explains the PAIR rule (compared by content
+because this tool publishes into the pair, in BOTH modes). Neither sentence borrows the other's, and the
+live refusal below shows a component drift that never mentions `headTreeHash`, the content rule or
+publication.
+ADVISORY 2 (REAL DEFECT, FIXED HERE) — A DOUBLED PREFIX. `displacementOf` spelled `already exists with
+sha256 ${before}` while `sha256()` already answers a `sha256:<hex>` string, so both values printed their
+label twice: `already exists with sha256 sha256:c45fb7a8… and this run would write sha256 sha256:…`. The
+claimed values were right, in the one sentence whose whole job is to let a reader tell two hashes apart.
+It now reads `already exists with sha256:c45fb7a8… and this run would write sha256:75a25385…` — each value
+written EXACTLY once. The existing S14 case could not see it (it counted `sha256:<64 hex>` tokens, and a
+doubled label leaves the hex intact), which is exactly why the probe below counts the LABEL.
+ADVISORY 3 (STALE DOCUMENT STATE, CORRECTED HERE) — two factual items, and the append this entry is:
+  * THE HEADER SAID the base is `initial` (110d110). It is now `initial` 9109ad3 (measured with
+    `git rev-parse initial` → `9109ad39676e378c883cfe4b2249e080204cc7fe`). A base is a FACT about the
+    branch, not a log entry, so that line was corrected IN PLACE; nothing else in the header moved.
+  * L19/L20 PIN RECORD HASHES THAT NO LONGER EXIST ON DISK, and they are NOT edited (a log entry is what
+    was observed, not a live value). SUPERSEDED, named here instead: L20 pinned the publishable record at
+    `sha256:edb28ba7f2b3367de30ef0fb70b734467e3ffe1d3a0d669ece25f0f0a64fa941` and the LOCAL-ONLY record at
+    `sha256:4d8219a632c0bcc8cf4d79fb6b117fa34a559ee92be1a1010c62994e66518486`; those were the records taken
+    at `48ce4ae`. The records on disk at THIS measurement carry `tool.commit f0dcd5c` and hash
+    `sha256:dd47ac0ed7bd3d5828e14cf3d4474d88ed6b0cb76b1cd4e67a551b3c8af3a836` (`two-agents`) and
+    `sha256:c45fb7a8eb6134ddc820252b072aa4139a66556cadd300bdd02ad2ea88632dd1` (`two-agents-clean`), and
+    THOSE ARE SUPERSEDED TOO: the records this feature delivers are re-taken at the head that CARRIES this
+    entry, because S5(c) compares `tool.commit` with HEAD by EQUALITY and this entry's own commit retires
+    every record taken before it. Their hashes are in the DELIVERY REPORT and are deliberately NOT pinned
+    here — a hash written in this file would be the hash of a record this file's own commit had already
+    invalidated, which is the one shape of the defect that would survive in writing.
+S13(c) IS NOT THE DELIVERED STATE, AND THE DELIVERY IS RIGHT TO BE THAT. S13(c) says the proof's deliberate
+edits are reverted and both product checkouts stand CLEAN. THE DELIVERED TREES ARE NOT CLEAN, on purpose:
+backend `d5173379…` detached with ` M packages/wiki/src/dimensions/index.ts`, frontend `eb5a430c…` on `main`
+with `?? web/PROOF-UNTRACKED.md`. Those uncommitted bytes ARE the subject of the LOCAL-ONLY record this
+feature delivers (`dirty=yes changed=1 untracked=0` for the backend, `dirty=no changed=0 untracked=1` with a
+NON-clean `untrackedDigest` for the frontend), so cleaning them would make that record UNCITABLE on the
+spot — correctly, because S5(d) prices exactly that: a record about bytes that no longer exist describes
+something that no longer exists. S13(c) was a step of the PROOF (revert, show the drift refusal, come back
+to clean for the publishable run); it was never a description of the state this branch is handed over in.
+L20 SAID SO, and this entry confirms it as the delivered state rather than as a run that happened to leave
+edits behind.
+L20's PREDICTION, CORRECTED — THE PAIR IS CLEAN, AND THE CORE IS ONE COMMIT FURTHER THAN L20 EXPECTED.
+L20 predicted "nine commits and an untracked `evidence/`". Measured now: the pair is CLEAN
+(`git status --short` in `/home/urgosxd/Desktop/ofk/pairs/llmwiki-agentdoc` prints NOTHING) at HEAD
+`b6e9621` `chore(evidence): certify the two-agent pair in both modes`, because PUBLISHING THE RECORDS IS
+ITSELF A COMMIT IN THE PAIR — which is the whole point of `headTreeHash` (S15g): the record survives its own
+publication, so the pair no longer needs to be left with `?? evidence/`. And the COMMIT COUNT: L20's "nine"
+was the count WHILE ITS OWN ENTRY WAS UNCOMMITTED; committing L20 made TEN; this entry's commit makes
+ELEVEN, and the arithmetical reason is the same one that corrects L20 — the entry is itself a commit. The
+number is stated as measured (`git rev-list --count initial..HEAD` = 10 before this entry, 11 at the head
+that carries it) rather than as the round number the briefing expected, because a count a reader can check
+with one command must not be the one number here that is off by one.
+THE RECORDS ARE RE-TAKEN AT THE HEAD THAT CARRIES THIS ENTRY: both modes, with `--replace`, after that
+commit and before the delivery report; their `tool.commit` is that head and ONLY that head, and their two
+sha256 values are reported in the delivery report. Neither is written down here, for the reason above.
+THE THREE PROBES THIS UNIT ADDS, with the RED and GREEN actually observed. They were run against a copy of
+the PRE-FIX commit `f0dcd5c` (`git archive f0dcd5c` into a `mktemp -d` scratch directory outside every
+repository) carrying only the new test files, so the failure is the CODE's and not the test's.
+  1. "S5: a COMPONENT's drift explains the COMPONENT's own rule, and never borrows the PAIR's"
+     (`scripts/citation.test.mjs`). It drifts the frontend's `untrackedDigest` — the live shape of the
+     defect — and asserts BOTH halves: the component and its field are named WITH the component rule, and
+     the four phrases of the pair's rule (`compared by its CONTENT`, `publishes records INTO the pair`,
+     `survive its own publication`, `headTreeHash`) do NOT appear. The ABSENCE is the assertion that
+     matters: the shipped sentence named `frontend` and `untrackedDigest` too, so a presence-only probe
+     would have gone green on the defect it exists for. A second half moves BOTH subjects and asserts each
+     keeps its own rule.
+     RED, OBSERVED: `not ok` — `The input did not match the regular expression /a COMPONENT is compared on
+     its OWN tree identity/`, with the whole shipped sentence in the failure's `Input:` (the pair's
+     explanation, appended to a frontend difference). GREEN after the fix.
+  2. "S1: the two components' identities are INDEPENDENT — an untracked path in one leaves the other CLEAN"
+     (`scripts/certify.test.mjs`). Two scratch repositories; an untracked `PROOF-UNTRACKED.md` in the
+     frontend; the backend is then asserted at the CLEAN CONSTANTS of BOTH fields (`diffHash` =
+     `CLEAN_DIFF_HASH`, `untrackedDigest` = `CLEAN_UNTRACKED_DIGEST`, `untracked` 0, same `head`), and the
+     two components' `headTreeHash`es are asserted different. This probe PASSES on the pre-fix code and is
+     kept as the PIN it was handed over as: it is the fact a shared reader would silently break (a recorder
+     that resolved both components through one listing would print two plausible identities and certify a
+     frontend it never looked at).
+     GREEN, OBSERVED, before and after the fix — it pins behaviour that was already correct.
+  3. "S14: the displacement refusal writes each sha256 EXACTLY once" (`scripts/certify.test.mjs`). TWO
+     `sha256:<64 hex>` tokens, each written ONCE, and the LABEL counted: `sha256` appears exactly TWICE in
+     the sentence — never four — plus `no /sha256\s+sha256:/`. A token count alone cannot see a doubled
+     prefix, which is why the existing S14 case stayed green on it.
+     RED, OBSERVED: `not ok` — `the label is written once per value: certify: evidence/two-agents/
+     certificate.json already exists with sha256 sha256:ee5f0a3e… and this run would write sha256
+     sha256:6d9a11ab…` (4 label occurrences where 2 are correct). GREEN after the fix.
+THE TWO LIVE REFUSALS, produced through `./bin/testenv` at this head.
+  a. THE COMPONENT-DRIFT REFUSAL, on a fixture built by hand in `/tmp` from the delivered LOCAL-ONLY record
+     with ONE component field changed (`components[frontend].untrackedDigest` → `sha256:7777…`). The
+     fixture is that same record re-serialised by python's `json` (so non-ASCII characters are written as
+     `\u2014` escapes) — a BYTE difference this entry states rather than hides; what the refusal below
+     is a finding about is the FIELD, and `PASS 1..5` is what says the rest of the record was read and
+     accepted exactly as the delivered one is:
+     `./bin/testenv citation --certificate /tmp/component-drift-…/certificate.json --local-only` → **exit
+     1**, `PASS 1..5` above it, then `REFUSED 6. frontend: untrackedDigest was sha256:7777… in the record
+     and is now sha256:4924351003cb59b9… — a COMPONENT is compared on its OWN tree identity — `head`, the
+     tracked diff (`diffHash`), the untracked set (`untracked`) and the untracked content
+     (`untrackedDigest`) — because a LOCAL-ONLY record describes the uncommitted bytes in those working
+     trees, so it stops being citable the moment THOSE bytes move.` — and NO `headTreeHash`, no
+     `compared by its CONTENT`, no `survive its own publication` anywhere in the block or the verdict line.
+     BEFORE the fix the same fixture printed the pair's paragraph where the component's rule belonged.
+  b. THE DISPLACEMENT REFUSAL, on the delivered pair, WITHOUT `--replace`:
+     `./bin/testenv certify --feature two-agents-clean` → **exit 1**, and the sentence is the SUBJECT
+     verdict first — `refusing to name an uncommitted tree as if it were a commit — backend (HEAD
+     d5173379…, diffHash sha256:3624519a527cb257, 1 tracked and 0 untracked path(s) differ from that HEAD);
+     frontend (…, 0 tracked and 1 untracked path(s) differ from that HEAD): pass --working-tree …` — because
+     in the DELIVERED state the components are the uncommitted trees this feature exists to describe, so
+     the mode decision answers before the displacement can be reached. One flag later, same command, same
+     absence of `--replace`: `./bin/testenv certify --feature two-agents-clean --working-tree` → **exit 1**,
+     `certify: evidence/two-agents-clean/certificate.json already exists with
+     sha256:c45fb7a8eb6134ddc820252b072aa4139a66556cadd300bdd02ad2ea88632dd1 and this run would write
+     sha256:75a25385982960974428f0e7e921bf55b67052215204c9704244232250635327 — pass --replace to displace
+     it, because a displaced record must be an act and not a side effect`. Each value appears ONCE, and the
+     first is the delivered clean record's own hash.
+THE SUITES, measured after this unit (exit codes captured directly, not through a pipe): `node --test
+scripts/certify.test.mjs` → **39 tests, 39 pass, 0 fail, exit 0** (was 37; probes 2 and 3 added);
+`node --test scripts/citation.test.mjs` → **37 tests, 37 pass, 0 fail, exit 0** (was 36; probe 1 added);
+`node --test scripts/surface-sentences.test.mjs` → **3 tests, 3 pass, 0 fail, exit 0**;
+`TESTENV_PACK=… node --test scenarios/lib/lane.population.test.mjs` → **6 tests, 6 pass, 0 fail, 0
+skipped, exit 0**. The counts the verification measured (certify 37, citation 36, surface 3, lane 6) are
+therefore each one, three and two cases larger where this unit added one, and unchanged where it did not.
+PRESERVE: every earlier case that touches the code this unit changed was run and stayed green — the pair
+drift in BOTH modes (which still reads `compared in BOTH modes` and `pair: diffHash was`), the pair's four
+compared fields, the one-character head, the forged `comparedFields`, the untracked-only drift end to end,
+the four-fields-a-component sentence, the four-label rule, and the S14 displacement case that the doubled
+prefix had been hiding behind.
+THE HELP PAGES, both **exit 0**, and NO SENTENCE IN THEM CHANGED: `scripts/cli.mjs` is not in this unit's
+diff, because the pages already stated both rules and the code was the side that disagreed. The sentences
+they carry, now true of the code as well: `citation --help`'s check-6 guarantee — "the recorded tree
+identities still match — the PAIR in BOTH modes, compared on `headTreeHash`, `diffHash`, the untracked count
+and `untrackedDigest`, and both components' `head`, `diffHash`, the untracked count and `untrackedDigest` as
+well when the record is LOCAL-ONLY" — and its pair guarantee — "the pair is compared by its CONTENT, not by
+its head: this tool publishes records INTO the pair, so committing one moves that head, and a record must
+survive its own publication"; and `certify --help`'s displacement guarantee — "an existing record is never
+overwritten as a side effect: without `--replace` the refusal prints BOTH sha256 values (the file's and the
+one this run would write), because a displaced record has to be an act somebody can point at".
+WHAT THIS UNIT CHANGED, and nothing else: `scripts/citation.mjs` (the two reasons, the two rules),
+`scripts/certify.mjs` (the displacement sentence and the comment that says why), `scripts/citation.test.mjs`
+(probe 1), `scripts/certify.test.mjs` (probes 2 and 3), and this document (the header base, this entry). No
+`Makefile`, no pair write, no product write, no docker, no commit, no `git add`. The product checkouts were
+READ only (`git status --short` and `git rev-parse`) and stand exactly as L20 left them.
+WHAT THIS UNIT DOES NOT CLAIM: no live `certify` run (it may not build, may not write into the pair and may
+not move the head before the delivery), so the re-taken records are the next unit's and their hashes are in
+the delivery report; no review tool ran, and that absence is not an approval. The possibility that a record
+taken at this head could disagree with the prose above is settled by the re-take itself, not by this entry.
+RISK, stated rather than mitigated: item 3 (these sentences ARE the contract a reader checks, and one of them
+explained a tree that had not moved — a wrong explanation is worse than a terse one, because it reads as
+verified) and item 6 (a probe that pins a sentence rots into a tautology, so each new case asserts the
+ABSENCE of the wrong explanation and the LABEL count a token count cannot see — probe 1 would have gone
+green on the shipped defect without its `doesNotMatch` half, and probe 3 on the shipped defect without its
+label count). Counterweights taken: the RED for both fixed probes was observed on a copy of the pre-fix
+commit with only the new test files; both refusals were produced through `./bin/testenv` rather than through
+the module's own door; and the record hashes L19/L20 disagree with are named as superseded instead of being
+edited out of history.
+Scratch state created by this unit, outside the worktree and NOT removed by it: `/tmp/red-probe-GxB5Ke`
+(the pre-fix copy), `/tmp/component-drift-xIr9O3` (the forged fixture; an earlier `/tmp/component-drift-hFNhV1`
+from a failed first attempt at the same edit), and the log/capture files `/tmp/fc-*.log`,
+`/tmp/l21-citation-help.txt`, `/tmp/l21-certify-help.txt`.
