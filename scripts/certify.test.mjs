@@ -32,13 +32,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
 import { main, composeRecord, findScenarioArtifact, LOCAL_ONLY_REASON, NOT_COVERED, PAIR_NAME, SCHEMA } from "./certify.mjs";
-import { treeIdentity, CLEAN_DIFF_HASH, CLEAN_UNTRACKED_DIGEST } from "./repositories.mjs";
-import { parse, main as cliMain, FLAGS } from "./cli.mjs";
+import { treeIdentity, headTreeHash, CLEAN_DIFF_HASH, CLEAN_UNTRACKED_DIGEST } from "./repositories.mjs";
+import { parse, main as cliMain, commandHelp, FLAGS } from "./cli.mjs";
 
 // ---------------------------------------------------------------------------------------
 // Fixtures: the two identities a clean pair answers, and the stamps its images carry
@@ -49,6 +49,8 @@ const FRONTEND_HEAD = "eb5a430c5dcd68713ef4dcd4f37d42cf91194cb5";
 const PAIR_HEAD = "9a7c1f2e3d4b5a69788796a5b4c3d2e1f0011223";
 const BACKEND_DIRTY = "sha256:1111111111111111";
 const FRONTEND_DIRTY = "sha256:2222222222222222";
+/** The CONTENT digest of a tree at HEAD — the field the pair is compared on, in place of the head. */
+const TREE_DIGEST = `sha256:${"4".repeat(64)}`;
 
 /** One identity, in the shape the record carries and the mode decision reads. */
 function component(name, head, overrides = {}) {
@@ -63,6 +65,7 @@ function component(name, head, overrides = {}) {
     untracked: 0,
     untrackedDigest: CLEAN_UNTRACKED_DIGEST,
     diffHash: CLEAN_DIFF_HASH,
+    headTreeHash: TREE_DIGEST,
     ...overrides,
   };
 }
@@ -154,6 +157,7 @@ test("S1: treeIdentity records head, branch, dirty, diffHash and untracked, and 
   assert.equal(clean.untracked, 0);
   assert.equal(clean.diffHash, CLEAN_DIFF_HASH, "a clean tree hashes the empty diff, which every clean tree shares");
   assert.match(clean.head, /^[0-9a-f]{40}$/);
+  assert.match(clean.headTreeHash, /^sha256:[0-9a-f]{64}$/, "the identity carries the CONTENT of HEAD, not only the sha that names it");
   assert.equal(typeof clean.branch, "string");
 
   git("checkout", "-q", "--detach");
@@ -517,7 +521,7 @@ test("S4: the record carries the component identities, the tool commit, the scen
   assert.equal(recorded.code, 0, recorded.err);
   const record = recordAt(pair, "two-agents");
   assert.equal(record.schema, SCHEMA);
-  assert.equal(SCHEMA, "testenv/certificate/v2", "the subject gained a third tree, so the format id moved with it");
+  assert.equal(SCHEMA, "testenv/certificate/v3", "the pair's identity changed MEANING — from a commit to its content — so the format id moved with it");
   assert.equal(record.feature, "two-agents");
   assert.equal(record.generatedAt, "2026-01-02T03:04:05Z");
   assert.equal(record.tool.commit, "0123456789abcdef0123456789abcdef01234567");
@@ -536,6 +540,91 @@ test("S4: the record carries the component identities, the tool commit, the scen
   assert.match(recorded.out, /sha256:/, "the command prints the JSON file's sha256 so a human can cite it");
 });
 
+test("S15: headTreeHash is the CONTENT of HEAD — it ignores the pair's own evidence/, and it moves with every other path", (t) => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "certify-head-tree-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", ["-C", directory, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  git("init", "-q");
+  git("config", "user.email", "case@example.com");
+  git("config", "user.name", "case");
+  mkdirSync(path.join(directory, "scenarios"), { recursive: true });
+  writeFileSync(path.join(directory, "scenarios", "the-case.test.mjs"), "export const theCase = 1;\n");
+  writeFileSync(path.join(directory, "notes.md"), "some other committed bytes\n");
+  git("add", ".");
+  git("commit", "-q", "-m", "the case lives in the pair");
+
+  const excluded = { excludePaths: ["evidence"] };
+  const base = headTreeHash(directory, excluded);
+  assert.match(base, /^sha256:[0-9a-f]{64}$/, "the digest is written in the shape every other digest here uses");
+  assert.equal(headTreeHash(directory, excluded), base, "the same content answers one digest, so the identity is stable and comparable");
+
+  // THE POINT OF THE FIELD: this tool commits its record INTO the pair, so HEAD moves while the case
+  // does not. Everything the record is compared on must stay put through that act.
+  const headBefore = git("rev-parse", "HEAD");
+  mkdirSync(path.join(directory, "evidence", "two-agents"), { recursive: true });
+  writeFileSync(path.join(directory, "evidence", "two-agents", "certificate.json"), '{"schema":"testenv/certificate/v3"}\n');
+  git("add", "evidence");
+  git("commit", "-q", "-m", "evidence: two-agents");
+  assert.notEqual(git("rev-parse", "HEAD"), headBefore, "committing the record DOES move HEAD — that is the defect this field exists for");
+  assert.equal(headTreeHash(directory, excluded), base, "and the pair's CONTENT did not move, so its identity did not either");
+  // The fixture is REAL: without the exclusion, the very same tree answers a different digest, because
+  // those bytes are in HEAD now. The exclusion is what makes a published record unobservable here.
+  assert.notEqual(headTreeHash(directory), base, "evidence/ IS part of HEAD after that commit — the exclusion is what leaves it out");
+
+  // ONE BYTE COMMITTED INTO A TRACKED CASE PATH moves it. This is the case `head` used to cover, and it
+  // is the one a committed rewrite leaves invisible to `diffHash` and to the untracked pair.
+  writeFileSync(path.join(directory, "scenarios", "the-case.test.mjs"), "export const theCase = 2;\n");
+  git("add", "scenarios");
+  git("commit", "-q", "-m", "the case changed by one byte");
+  const afterCaseByte = headTreeHash(directory, excluded);
+  assert.notEqual(afterCaseByte, base, "a committed byte in the case file must move the pair's content digest");
+
+  // AND IT IS SENSITIVE TO EVERY OTHER PATH: a NEW tracked file, and a DELETION.
+  writeFileSync(path.join(directory, "extra.md"), "a new committed file\n");
+  git("add", "extra.md");
+  git("commit", "-q", "-m", "a new tracked file");
+  const afterNewFile = headTreeHash(directory, excluded);
+  assert.notEqual(afterNewFile, afterCaseByte, "a new tracked file outside evidence/ changes HEAD's content");
+
+  git("rm", "-q", "notes.md");
+  git("commit", "-q", "-m", "a deletion");
+  const afterDeletion = headTreeHash(directory, excluded);
+  assert.notEqual(afterDeletion, afterNewFile, "a DELETION changes HEAD's content too, and a digest that only added would miss it");
+
+  // ONE OWNER OF "WHAT GIT SAYS": the identity carries the field, so a record cannot compute its own.
+  assert.equal(treeIdentity("pair", directory, excluded).headTreeHash, afterDeletion);
+});
+
+test("S15: headTreeHash REFUSES a tree it cannot read HEAD for, naming the directory — never a hash of nothing", (t) => {
+  // A DIGEST OF NOTHING IS THE WORST ANSWER HERE: it would compare EQUAL to another tree that could not
+  // be read, so two unknown trees would certify each other. Each state is its own sentence, and each
+  // sentence names the directory a human has to fix.
+  const notACheckout = mkdtempSync(path.join(os.tmpdir(), "certify-head-tree-none-"));
+  t.after(() => rmSync(notACheckout, { recursive: true, force: true }));
+  assert.throws(
+    () => headTreeHash(notACheckout),
+    (error) => error.message.includes(notACheckout) && /is not a git checkout/.test(error.message),
+    "a directory that is not a checkout is refused BY NAME",
+  );
+
+  const noCommits = mkdtempSync(path.join(os.tmpdir(), "certify-head-tree-empty-"));
+  t.after(() => rmSync(noCommits, { recursive: true, force: true }));
+  execFileSync("git", ["-C", noCommits, "init", "-q"], { stdio: ["ignore", "pipe", "pipe"] });
+  assert.throws(
+    () => headTreeHash(noCommits),
+    (error) => error.message.includes(noCommits) && /HEAD of/.test(error.message) && /cannot be read/.test(error.message),
+    "a checkout whose HEAD cannot be read is refused, not hashed as an empty tree",
+  );
+
+  const absent = path.join(os.tmpdir(), "certify-head-tree-absent-does-not-exist");
+  assert.equal(existsSync(absent), false, "the fixture path must not exist, or the proof is void");
+  assert.throws(
+    () => headTreeHash(absent),
+    (error) => error.message.includes(absent) && /does not exist/.test(error.message),
+    "a directory that is absent is refused BY NAME",
+  );
+});
+
 // ---------------------------------------------------------------------------------------
 // S15 — THE PAIR IS A THIRD TREE, and its own record output is excluded from its identity
 // ---------------------------------------------------------------------------------------
@@ -550,9 +639,13 @@ test("S15: the record carries the PAIR as a third identity, resolved like a comp
   // LOCAL-ONLY-only, and the pair is compared in both modes, so one array could not state either rule.
   assert.equal(record.components.length, 2, "the two component identities stay two");
   assert.equal(record.pair.name, PAIR_NAME);
-  for (const field of ["head", "branch", "dirty", "changed", "diffHash", "untracked", "untrackedDigest"]) {
-    assert.ok(field in record.pair, `the pair is recorded exactly like a component: ${field} is missing`);
+  for (const field of ["head", "branch", "dirty", "changed", "diffHash", "untracked", "untrackedDigest", "headTreeHash"]) {
+    assert.ok(field in record.pair, `the pair is recorded exactly like a component, plus its content digest: ${field} is missing`);
   }
+  // headTreeHash IS what the pair is compared on; `head` is printed for a human and compared by nothing.
+  assert.equal(record.pair.head, PAIR_HEAD, "the pair's head is still in the record, because a human reads it");
+  assert.match(String(record.pair.headInformational ?? ""), /informational/i);
+  assert.deepEqual(record.pair.comparedFields, ["headTreeHash", "diffHash", "untracked", "untrackedDigest"]);
   assert.equal(record.pair.untrackedDigest, CLEAN_UNTRACKED_DIGEST);
 
   // The page states the three trees AND why the pair's identity ignores a directory a reader sees.
@@ -561,6 +654,85 @@ test("S15: the record carries the PAIR as a third identity, resolved like a comp
   assert.match(page, /pair/);
   assert.match(page, /EXCLUDED from this identity: evidence\//);
   assert.match(page, /writing record #2 would invalidate record #1/);
+  assert.match(page, /headTreeHash/, "the page prints the field the record is COMPARED on");
+  assert.match(page, /INFORMATIONAL/, "and says the head beside it is not compared, and why");
+  assert.match(page, /survive its own publication/, "the invariant, in the record's own prose");
+});
+
+test("S15: headTreeHash carries each entry's MODE — a COMMITTED chmod moves it, an UNTRACKED one moves nothing", (t) => {
+  // THIS IS WHAT MAKES THE `untracked-contents` LIMIT SENTENCE TRUE RATHER THAN PLAUSIBLE. The record
+  // discloses that a file's MODE is not bound; that is a claim about an UNTRACKED path and it would be a
+  // lie about a COMMITTED one, because git's `ls-tree` line begins with the mode and this digest hashes it.
+  const directory = mkdtempSync(path.join(os.tmpdir(), "certify-head-tree-mode-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", ["-C", directory, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  git("init", "-q");
+  git("config", "user.email", "case@example.com");
+  git("config", "user.name", "case");
+  writeFileSync(path.join(directory, "script.sh"), "#!/bin/sh\necho hi\n");
+  writeFileSync(path.join(directory, "notes.md"), "committed bytes\n");
+  git("add", ".");
+  git("commit", "-q", "-m", "the bytes, executable bit unset");
+  // The fixture is only a fixture if git is WATCHING the exec bit: with core.fileMode false, a chmod is not
+  // a change and this case would pass by measuring nothing.
+  assert.equal(git("config", "core.fileMode"), "true", "this case needs git to track the mode bit");
+
+  const excluded = { excludePaths: ["evidence"] };
+  writeFileSync(path.join(directory, "untracked.sh"), "#!/bin/sh\necho untracked\n");
+  const withUntracked = treeIdentity("pair", directory, excluded);
+
+  // AN UNTRACKED PATH'S MODE IS NOT BOUND: the blob digest is content only, and HEAD does not carry the file
+  // at all, so neither field moves. That is exactly what the record's limit sentence discloses.
+  chmodSync(path.join(directory, "untracked.sh"), 0o755);
+  const afterUntrackedChmod = treeIdentity("pair", directory, excluded);
+  assert.equal(afterUntrackedChmod.untrackedDigest, withUntracked.untrackedDigest, "a mode is not content");
+  assert.equal(afterUntrackedChmod.headTreeHash, withUntracked.headTreeHash, "and an untracked path is not in HEAD at all");
+
+  // A COMMITTED PATH'S MODE IS BOUND: the chmod becomes a commit, and the content digest is the only field
+  // here that can see it — `diffHash` is the CLEAN constant afterwards, because committing leaves no delta.
+  chmodSync(path.join(directory, "script.sh"), 0o755);
+  assert.notEqual(git("status", "--porcelain"), "", "git must have seen the mode change, or the case proves nothing");
+  git("add", "script.sh");
+  git("commit", "-q", "-m", "the same bytes, executable");
+  const afterCommittedChmod = treeIdentity("pair", directory, excluded);
+  assert.equal(afterCommittedChmod.diffHash, CLEAN_DIFF_HASH, "a committed chmod leaves a CLEAN tree: nothing in the diff");
+  assert.equal(afterCommittedChmod.dirty, false);
+  assert.notEqual(afterCommittedChmod.headTreeHash, withUntracked.headTreeHash, "so the MODE has to be carried by HEAD's content, and it is");
+
+  // And the limit the record states is the one measured above: untracked modes unbound, and it says so.
+  const entry = NOT_COVERED.find((item) => item.id === "untracked-contents");
+  assert.match(entry.text, /UNTRACKED/, "the limit names the kind of path it is about");
+  assert.match(entry.text, /MODE/);
+  assert.match(entry.text, /headTreeHash/, "and states what DOES carry a committed path's mode");
+});
+
+test("S8: the certify page's field list is COMPLETE — it names every field the record's pair block prints", (t) => {
+  // AN INCOMPLETE ENUMERATION IS THE DEFECT THIS PINS: a page listing the identity's fields and leaving one
+  // out is a page a reader checks the record against and finds a field the program never mentioned. The list
+  // is asserted structurally, against what `certify` actually WRITES, instead of against a second copy of it.
+  const pair = scratchPair(t);
+  const recorded = call(["record", "--scenario-exit", "0"], io(pair, CLEAN(), { env: { CERTIFY_FEATURE: "two-agents" } }));
+  assert.equal(recorded.code, 0, recorded.err);
+
+  const page = readFileSync(path.join(pair, "evidence", "two-agents", "certificate.txt"), "utf8").split("\n");
+  const start = page.findIndex((line) => line.startsWith("pair (the THIRD tree"));
+  assert.ok(start !== -1, "the record's pair block must be there to be read");
+  const summary = page[start + 1];
+  const printed = new Set([
+    ...[...summary.matchAll(/([A-Za-z]+)=/g)].map((match) => match[1]),
+    ...page
+      .slice(start + 2, start + 9)
+      .map((line) => line.match(/^ {4}([A-Za-z]+):/)?.[1])
+      .filter((name) => name !== undefined),
+  ]);
+  assert.ok(printed.size >= 8, `the pair block prints the identity: ${[...printed].join(",")}`);
+
+  const help = commandHelp(parse(["certify", "--help"]).command);
+  const sentence = help.split("\n").find((line) => line.includes("each recorded as"));
+  assert.ok(sentence !== undefined, "the page states the identity's fields in one sentence");
+  for (const field of printed) {
+    assert.ok(sentence.includes(`\`${field}\``), `the page's field list is missing ${field}: ${sentence}`);
+  }
 });
 
 // ---------------------------------------------------------------------------------------

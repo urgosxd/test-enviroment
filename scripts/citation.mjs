@@ -14,10 +14,11 @@
  * whole block is readable evidence and the last line is the verdict alone:
  *
  *   1. the file exists, is readable, and is a record THIS repository can read — a JSON document whose
- *      schema id is the one `certify` writes (imported, never re-spelled). A record carrying the
- *      PREVIOUS id is not a stranger: it is refused with ONE sentence saying what changed (the
- *      subject gained a third tree) and what to do (re-certify), rather than silently compared
- *      against three trees. Naming a record's `certificate.txt` reads ITS bytes for the hash check
+ *      schema id is the one `certify` writes (imported, never re-spelled). A record whose schema is NOT
+ *      that one is refused with ONE sentence naming the schema found, the schema written, and what
+ *      changed (the subject's identity), so a reader knows the remedy is to re-certify — never a clause
+ *      accumulated per old version, and never a silent comparison of two formats that mean different
+ *      things by the same field. Naming a record's `certificate.txt` reads ITS bytes for the hash check
  *      but takes the FACTS from the `certificate.json` beside it, and refuses when there is no
  *      sibling: a record is a PAIR, and citing half of one is not citing a record.
  *   2. `--sha256`, when given, equals the sha256 of the bytes of the file the human NAMED. The
@@ -48,6 +49,19 @@
  * different: it is where the ASSERTION lives — the case file the certificate is about — so a citation
  * has to know the case has not moved, in either mode. That asymmetry is the reason the pair is
  * compared twice where the components are compared once.
+ *
+ * ## Why the pair is compared by CONTENT and the components by their HEAD
+ *
+ * The two comparisons do not read the same fields, and the difference is one field: a component is
+ * compared on `head`, the pair on `headTreeHash`. The reason is written where the constants live
+ * (`scripts/certify.mjs`'s `COMPONENT_COMPARED_FIELDS` and `PAIR_COMPARED_FIELDS`) and stated again in
+ * every refusal about the pair, because it is the whole point of this check: this toolbox writes its
+ * record INTO the pair, so committing a record moves the pair's HEAD, and a pair identity built on that
+ * head would make a record uncitable the moment it was committed. A record must survive its own
+ * publication. `headTreeHash` is the CONTENT of the pair's HEAD, which does not move when the record is
+ * committed and does move when a byte of the case file does — including a COMMITTED rewrite, which
+ * leaves a clean tree, an empty tracked diff and an empty untracked set, and which nothing else here
+ * could see.
  *
  * ## Why check 6 compares the UNTRACKED DIGEST, and not just `head` and `diffHash`
  *
@@ -104,7 +118,7 @@ import { fileURLToPath } from "node:url";
 // copy of the string here would be a second promise about one format, and the two would drift on the
 // day the format moved. The reason a LOCAL-ONLY record exists is imported for the same reason — the
 // refusal must name the record's OWN sentence, and this constant is where that sentence lives.
-import { LOCAL_ONLY_REASON, MODE_WORKING_TREE, SCHEMA, SCHEMA_V1, pairIdentityNow } from "./certify.mjs";
+import { COMPONENT_COMPARED_FIELDS, LOCAL_ONLY_REASON, MODE_WORKING_TREE, PAIR_COMPARED_FIELDS, SCHEMA, pairIdentityNow } from "./certify.mjs";
 import { withoutInheritedGitContext } from "./pack.mjs";
 import { gitText, resolve, treeIdentity } from "./repositories.mjs";
 
@@ -256,15 +270,22 @@ function shown(value) {
  * on, the second says what the uncommitted delta was. Together with the untracked pair they are the
  * whole of what a tree identity claims.
  *
+ * WHICH OF THOSE FIELDS ARE READ IS THE CALLER'S, and it is not the same list for both subjects
+ * (`scripts/certify.mjs` owns both lists). A COMPONENT is compared on `head`, because a component is a
+ * repository this environment only ever reads. The PAIR is compared on `headTreeHash` instead, because
+ * this toolbox writes its record INTO the pair: publishing one moves that head, so a comparison of it
+ * would make a record uncitable the moment it was committed, and no fixpoint exists to repair it.
+ *
  * Component SETS are compared as well, in both directions: a record naming a component this manifest
  * no longer declares, or a manifest declaring one the record does not name, is a record that cannot be
  * checked against today's trees at all.
  *
  * @param {object[]} recorded the `components` of the record (or a one-element array for the pair)
  * @param {object[]} current the identities resolved now
+ * @param {readonly string[]} [fields] which identity fields to compare; the COMPONENT rule by default
  * @returns {string[]} one sentence per difference; empty means the trees are the ones recorded
  */
-export function compareIdentities(recorded, current) {
+export function compareIdentities(recorded, current, fields = COMPONENT_COMPARED_FIELDS) {
   const problems = [];
   const before = Array.isArray(recorded) ? recorded : [];
   const after = Array.isArray(current) ? current : [];
@@ -281,7 +302,7 @@ export function compareIdentities(recorded, current) {
       problems.push(`${name}: the record names a component this manifest no longer declares (recorded head ${shown(was.head)})`);
       continue;
     }
-    for (const field of ["head", "diffHash", "untracked", "untrackedDigest"]) {
+    for (const field of fields) {
       if (was[field] !== is[field]) {
         problems.push(`${name}: ${field} was ${shown(was[field])} in the record and is now ${shown(is[field])}`);
       }
@@ -422,19 +443,14 @@ function loadRecord(named, readBytes) {
     throw refuse(1, `${factsFile} is JSON, but not a record object — a certificate record is one object this repository reads, and citing anything else would be citing a claim`);
   }
   if (record.schema !== SCHEMA) {
-    // A RECORD OF THE PREVIOUS SHAPE IS NOT A STRANGER. It is this format one version ago, and the
-    // difference is a fact the reader needs told, not a mystery: the subject gained a THIRD tree, so
-    // its components say nothing about the pair — comparing it against three trees would silently
-    // invent the identity it never carried. One sentence: what changed, and what to do.
-    if (record.schema === SCHEMA_V1) {
-      throw refuse(
-        1,
-        `${factsFile} carries schema '${SCHEMA_V1}', and a ${SCHEMA_V1} record describes TWO trees: this format's subject gained a THIRD tree (the pair, where the case and therefore the assertion live), so that record cannot be compared with three — re-certify the feature with this machinery to write a '${SCHEMA}' record`,
-      );
-    }
+    // ONE GENERIC SENTENCE, and deliberately not one per old version: whatever the found id is, the
+    // fact a reader needs is the same — this repository no longer writes that shape, the subject's
+    // IDENTITY changed between the two, and the remedy is to re-certify. A sentence per version would
+    // grow a paragraph that says the same thing, and the one thing it would eventually stop saying is
+    // what an OLD record's fields mean now.
     throw refuse(
       1,
-      `${factsFile} carries schema '${record.schema ?? "(none)"}', and a record this repository can read carries '${SCHEMA}' — another schema is a format nobody here was promised, so its facts cannot be read as these`,
+      `${factsFile} carries schema '${record.schema ?? "(none)"}', and this repository writes '${SCHEMA}' — the subject's IDENTITY changed between those formats, so a record of that shape cannot be compared with these bytes: re-certify the feature with this machinery to write a '${SCHEMA}' record`,
     );
   }
 
@@ -542,19 +558,23 @@ export function cite(input, io, lines = []) {
       `the record carries no pair identity, and the subject of this format is THREE trees — the pair is where the assertion lives, so a record without it cannot be cited against the pair here`,
     );
   }
-  const pairProblems = compareIdentities([record.pair], [currentPair]);
-  const pairSummary = `${currentPair.name} head ${currentPair.head} diffHash ${currentPair.diffHash} untracked ${currentPair.untracked} untrackedDigest ${currentPair.untrackedDigest}`;
+  const pairProblems = compareIdentities([record.pair], [currentPair], PAIR_COMPARED_FIELDS);
+  const pairSummary = `${currentPair.name} headTreeHash ${currentPair.headTreeHash} diffHash ${currentPair.diffHash} untracked ${currentPair.untracked} untrackedDigest ${currentPair.untrackedDigest}`;
+  // WHY THE PAIR IS COMPARED BY CONTENT, said in every refusal that names it: a reader who sees a `head`
+  // in the record and a refusal that never mentions it would otherwise have to guess which field moved.
+  const pairRule =
+    "the pair is compared by its CONTENT — headTreeHash, diffHash, the untracked count and untrackedDigest — and NOT by its head, because this tool publishes records INTO the pair: committing one moves that head, and a record must survive its own publication";
 
   if (!localOnly) {
     if (pairProblems.length > 0) {
       throw refuse(
         6,
-        `${pairProblems.join("; ")} — the pair is where this record's ASSERTION lives, so it is compared in BOTH modes: a component's commits still exist wherever the trees went, but the case the certificate is about must not have moved`,
+        `${pairProblems.join("; ")} — ${pairRule}. The pair is also compared in BOTH modes: a component's commits still exist wherever the trees went, but the case the certificate is about must not have moved`,
       );
     }
     pass(
       6,
-      `no component drift check applies: this record is publishable, so it names two commit SHAs whose bytes still exist wherever the working trees went — but the PAIR is compared in BOTH modes, because the pair is where the assertion lives, and it matches the record: ${pairSummary}`,
+      `no component drift check applies: this record is publishable, so it names two commit SHAs whose bytes still exist wherever the working trees went — but the PAIR is compared in BOTH modes, because the pair is where the assertion lives, and it matches the record: ${pairSummary}. Its head is printed and NEVER compared (${pairRule})`,
     );
     return { lines, verdict: CITABLE };
   }
@@ -572,11 +592,11 @@ export function cite(input, io, lines = []) {
   if (problems.length > 0) {
     throw refuse(
       6,
-      `${problems.join("; ")} — a LOCAL-ONLY record describes bytes nobody else can reproduce, so it stops being citable the moment those bytes move; the pair is compared in BOTH modes on top of that, because the pair is where the assertion lives`,
+      `${problems.join("; ")} — ${pairRule}. A LOCAL-ONLY record also describes bytes nobody else can reproduce, so it stops being citable the moment those bytes move, and the pair is compared in BOTH modes on top of that because the pair is where the assertion lives`,
     );
   }
   const summary = current.map((identity) => `${identity.name} head ${identity.head} diffHash ${identity.diffHash} untracked ${identity.untracked}`).join("; ");
-  pass(6, `both components' current tree identities match the record, and so does the pair's — which is compared in BOTH modes: ${summary}; ${pairSummary}`);
+  pass(6, `both components' current tree identities match the record, and so does the pair's — which is compared in BOTH modes: ${summary}; ${pairSummary}. The pair's head is printed and NEVER compared (${pairRule})`);
 
   return { lines, verdict: CITABLE };
 }

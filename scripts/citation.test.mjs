@@ -43,7 +43,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { machineryOf, compareIdentities, main as citeMain } from "./citation.mjs";
-import { composeRecord, LOCAL_ONLY_REASON, MODE_COMMITTED, MODE_WORKING_TREE, NOT_COVERED, PAIR_NAME, SCHEMA, SCHEMA_V1 } from "./certify.mjs";
+import { composeRecord, LOCAL_ONLY_REASON, MODE_COMMITTED, MODE_WORKING_TREE, NOT_COVERED, PAIR_NAME, SCHEMA } from "./certify.mjs";
 import { CLEAN_DIFF_HASH, CLEAN_UNTRACKED_DIGEST, treeIdentity } from "./repositories.mjs";
 import { commandHelp, helpText, main as cliMain, parse } from "./cli.mjs";
 
@@ -59,6 +59,9 @@ const PAIR_HEAD = "9a7c1f2e3d4b5a69788796a5b4c3d2e1f0011223";
 const BACKEND_DIRTY = "sha256:1111111111111111";
 const FRONTEND_DIRTY = "sha256:2222222222222222";
 const PAIR_DIRTY = "sha256:3333333333333333";
+/** The pair's CONTENT digest — what the pair is compared on, in place of the head it is published over. */
+const PAIR_TREE = `sha256:${"4".repeat(64)}`;
+const PAIR_TREE_MOVED = `sha256:${"5".repeat(64)}`;
 
 const CITABLE_LINE = "citation: CITABLE";
 
@@ -76,6 +79,10 @@ function component(name, head, overrides = {}) {
     untracked: 0,
     untrackedDigest: CLEAN_UNTRACKED_DIGEST,
     diffHash: CLEAN_DIFF_HASH,
+    // The CONTENT of HEAD. A component's comparison does not read it (a component's head is a stable
+    // fact about a tree this environment never writes to); the PAIR's does, and for the opposite
+    // reason. It is in the fixture for both so a case can move one and see which rule applies.
+    headTreeHash: PAIR_TREE,
     ...overrides,
   };
 }
@@ -269,24 +276,27 @@ test("S5: a JSON document that is not a record, and a record of another schema, 
   ]);
 });
 
-test("S15: a v1 record is REFUSED in ONE sentence that says the subject gained a third tree and to re-certify", (t) => {
+test("S15: a record of the OLDER schema is refused in ONE generic sentence — the schema found, the schema written, and that the identity changed", (t) => {
   const root = scratchRoot(t);
-  const directory = path.join(root, "evidence", "old-shape");
+  const directory = path.join(root, "evidence", "older-shape");
   mkdirSync(directory, { recursive: true });
   const file = path.join(directory, "certificate.json");
-  // A REAL v1 record: the fields are those of a two-tree certificate, which is the point — it carries
-  // no pair identity, so comparing it against three trees would invent one it never had.
+  // A REAL v2 record: the three-tree format this repository wrote BEFORE the pair's identity became
+  // its CONTENT. It is not a stranger — it is this format one version ago — and the pair's block now
+  // means something different, so comparing it against a content digest would compare two different
+  // facts and call them one. One sentence: what it carries, what this repository writes, and what to do.
   writeFileSync(
     file,
     `${JSON.stringify(
       {
-        schema: SCHEMA_V1,
-        feature: "old-shape",
+        schema: "testenv/certificate/v2",
+        feature: "older-shape",
         mode: MODE_COMMITTED,
         publishable: { value: true, reason: "clean" },
         localOnly: { value: false, reason: "clean" },
         tool: TOOL,
         components: CLEAN(),
+        pair: PAIR(),
         images: [],
         scenario: { exit: 0 },
         verdict: "CERTIFIED",
@@ -299,13 +309,15 @@ test("S15: a v1 record is REFUSED in ONE sentence that says the subject gained a
 
   const result = citation([], { watch: directory, env: { CITATION_CERTIFICATE: file } });
   assertRefused(result, 1, [
-    new RegExp(SCHEMA_V1.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
-    /THIRD tree/,
+    /testenv\/certificate\/v2/,
+    new RegExp(SCHEMA.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
+    /identity changed/i,
     /re-certify/,
   ]);
-  // It is a MIGRATION, not a mystery: what changed is named, and so is the remedy.
-  assert.doesNotMatch(result.out, /format nobody here was promised/);
+  // ONE sentence and the verdict, nothing measured after it — and no clause accumulated per old version:
+  // the subject's identity changed, which is true of every schema this repository has written so far.
   assert.equal(result.lines.length, 2, `one refusal and the verdict, nothing measured after it: ${result.out}`);
+  assert.doesNotMatch(result.out, /THIRD tree/, "the migration sentence does not accumulate a clause per old version");
 });
 
 test("S5: --sha256 accepts the BARE hex and the sha256:-prefixed form, and a real mismatch prints two distinguishable values (1)", (t) => {
@@ -544,7 +556,168 @@ test("S15: the PAIR is compared in BOTH modes — the case file moving by one by
 
     assertRefused(result, 6, [/pair/, new RegExp(PAIR_DIRTY), new RegExp(CLEAN_DIFF_HASH)]);
     assert.match(result.out, /compared in BOTH modes/);
+    // REFUSAL (b) IS NOT WEAKENED BY THE CONTENT RULE: an UNCOMMITTED byte in a tracked case path is
+    // still caught by `diffHash`, and that is a different field from the one that binds HEAD's content.
+    assert.match(result.out, /pair: diffHash was/, "the tracked diff is what sees an uncommitted byte");
   }
+});
+
+test("S15: a COMMITTED byte in a tracked case path moves headTreeHash, and the pair refuses in BOTH modes", (t) => {
+  // THE REASON `head` CANNOT SIMPLY BE DROPPED, as one case: a COMMITTED rewrite of the pair's case
+  // file leaves the pair CLEAN — empty tracked diff, empty untracked set, the clean digest — so every
+  // other compared field is unchanged. The head pins the CONTENT of a clean tree, and `headTreeHash` is
+  // that content without the commit sha that publishing a record moves.
+  for (const mode of [MODE_COMMITTED, MODE_WORKING_TREE]) {
+    const root = scratchRoot(t);
+    const identities = mode === MODE_WORKING_TREE ? LOCAL() : CLEAN();
+    const pair = writePair(root, { mode, identities, pair: PAIR() });
+    // A committed rewrite moves the pair's head TOO, and the head is not compared — so the sentence must
+    // name the CONTENT field that moved, or a reader would be told about a field nobody checked.
+    const movedPair = PAIR({ head: "0".repeat(40), headTreeHash: PAIR_TREE_MOVED });
+    const result = citation(["--local-only"], { watch: pair.directory, env: { CITATION_CERTIFICATE: pair.json }, identities, pair: movedPair });
+
+    assertRefused(result, 6, [/pair/, /headTreeHash/, new RegExp(PAIR_TREE_MOVED)]);
+    assert.doesNotMatch(
+      result.out,
+      /pair: head was/,
+      "the pair's head is INFORMATIONAL: a moved head is not what refuses a citation, in either mode",
+    );
+  }
+});
+
+test("S15: the pair's compared fields are the FOUR content fields — an uncommitted byte still refuses through diffHash", (t) => {
+  // The pair is compared on headTreeHash, diffHash, untracked and untrackedDigest, and on nothing else.
+  // A field list that lost `diffHash` would let an uncommitted edit to the case file pass; one that lost
+  // the untracked pair would let a new case file pass. Both are asserted here, on a LOCAL-ONLY record
+  // whose only difference from the current pair is the one named.
+  const root = scratchRoot(t);
+  const pair = writePair(root, { mode: MODE_WORKING_TREE, identities: LOCAL(), pair: PAIR() });
+
+  for (const [field, value] of [
+    ["diffHash", PAIR_DIRTY],
+    ["untrackedDigest", `sha256:${"6".repeat(64)}`],
+    ["untracked", 1],
+    ["headTreeHash", PAIR_TREE_MOVED],
+  ]) {
+    const movedPair = PAIR({ [field]: value });
+    const result = citation(["--local-only"], { watch: pair.directory, env: { CITATION_CERTIFICATE: pair.json }, identities: LOCAL(), pair: movedPair });
+    assertRefused(result, 6, [/pair/, new RegExp(`pair: ${field} was`)]);
+  }
+});
+
+test("S15: pair.head is INFORMATIONAL — the record says so, and a head that differs by one character still cites", (t) => {
+  const root = scratchRoot(t);
+  const pair = writePair(root);
+
+  // THE RECORD ITSELF states which fields the pair is compared on, because a reader who sees `head`
+  // beside `headTreeHash` has to be told which of the two the citation reads.
+  const record = JSON.parse(readFileSync(pair.json, "utf8"));
+  assert.equal(record.pair.head, PAIR_HEAD, "the pair's head is still recorded: a human reads it");
+  assert.match(String(record.pair.headInformational ?? ""), /informational/i, "and the record says what it is");
+  assert.match(String(record.pair.headInformational ?? ""), /never compared/i, "and that the comparison does not read it");
+  assert.deepEqual(
+    record.pair.comparedFields,
+    ["headTreeHash", "diffHash", "untracked", "untrackedDigest"],
+    "the pair's compared fields are the content fields, and `head` is not one of them",
+  );
+  const page = readFileSync(pair.txt, "utf8");
+  assert.match(page, /headTreeHash/, "the page prints the field the record is compared on");
+  assert.match(page, /INFORMATIONAL/, "and says the head beside it is not compared");
+
+  // THE ASSERTION THE WHOLE UNIT TURNS ON: ONE character of the head differs and NOTHING the pair is
+  // compared on moved, so the identity is EQUAL and the record is citable.
+  const oneCharacterOff = PAIR({ head: `${PAIR_HEAD.slice(0, -1)}${PAIR_HEAD.endsWith("3") ? "4" : "3"}` });
+  assert.notEqual(oneCharacterOff.head, PAIR_HEAD);
+  const result = citation([], { watch: pair.directory, env: { CITATION_CERTIFICATE: pair.json }, pair: oneCharacterOff });
+  assert.equal(result.code, 0, `the comparison must not read pair.head: ${result.out}${result.err}`);
+  assert.equal(result.last, CITABLE_LINE);
+  assert.match(result.out, /never compared/i);
+});
+
+test("S15: the record cannot REDUCE what is compared — its own comparedFields is PRINTED and never OBEYED", (t) => {
+  // THE ADVISORY THIS PINS: the record carries `comparedFields`, so a record could be hand-edited to narrow
+  // the check. It cannot, and that is by construction — the rule lives in `scripts/certify.mjs`'s constants,
+  // because a record is a file this program did not write. `comparedFields` exists so a READER is told what
+  // the citation does, never so the citation can be told what to do. Both directions are proven here.
+  const root = scratchRoot(t);
+  const pair = writePair(root);
+  assert.match(readFileSync(pair.txt, "utf8"), /compared fields: headTreeHash, diffHash, untracked, untrackedDigest/, "the record prints its own list");
+
+  const document = JSON.parse(readFileSync(pair.json, "utf8"));
+  // THE FORGED LIST: ONLY `head` — the one field the pair is deliberately NOT compared on. If the reader
+  // obeyed it, a moved head would refuse and a moved content digest would be ignored.
+  writeFileSync(pair.json, `${JSON.stringify({ ...document, pair: { ...document.pair, comparedFields: ["head"] } }, null, 2)}\n`);
+  assert.deepEqual(JSON.parse(readFileSync(pair.json, "utf8")).pair.comparedFields, ["head"], "the forgery is on disk");
+
+  // DIRECTION 1 — the forged list cannot NARROW the check: with only `head` listed, a head that differs by
+  // one character and every content field matching is still CITABLE. Obeying the list would have refused.
+  const oneCharacterOff = PAIR({ head: `${PAIR_HEAD.slice(0, -1)}${PAIR_HEAD.endsWith("3") ? "4" : "3"}` });
+  assert.notEqual(oneCharacterOff.head, PAIR_HEAD);
+  const obeyed = citation([], { watch: pair.directory, env: { CITATION_CERTIFICATE: pair.json }, pair: oneCharacterOff });
+  assert.equal(obeyed.code, 0, `the record's own field list was obeyed: ${obeyed.out}${obeyed.err}`);
+  assert.equal(obeyed.last, CITABLE_LINE);
+
+  // DIRECTION 2 — nor can it REMOVE a check: the content digest moving refuses, NAMING `headTreeHash`, even
+  // though the record does not list it at all. A record cannot buy itself a citation by editing a list.
+  const movedContent = PAIR({ headTreeHash: PAIR_TREE_MOVED });
+  const refused = citation([], { watch: pair.directory, env: { CITATION_CERTIFICATE: pair.json }, pair: movedContent });
+  assertRefused(refused, 6, [/pair: headTreeHash was/, new RegExp(PAIR_TREE_MOVED)]);
+  assert.doesNotMatch(refused.out, /pair: head was/, "`head` is still not compared, whatever the record claims");
+
+  // AND THE SAME WITH A LIST THAT CLAIMS NOTHING AT ALL: an empty list is not an exemption either.
+  writeFileSync(pair.json, `${JSON.stringify({ ...document, pair: { ...document.pair, comparedFields: [] } }, null, 2)}\n`);
+  const empty = citation([], { watch: pair.directory, env: { CITATION_CERTIFICATE: pair.json }, pair: movedContent });
+  assertRefused(empty, 6, [/pair: headTreeHash was/]);
+});
+
+test("S15: a record SURVIVES ITS OWN PUBLICATION — committing the evidence moves the pair's head, and nothing it is compared on", (t) => {
+  // THE DEFECT THIS UNIT FIXES, measured on a REAL pair repository. `certify` writes its record INTO the
+  // pair, so the act of publishing a record moves the head the record names — and re-certifying cannot
+  // fix it, because re-certifying would write a record naming the PRE-commit head and committing that
+  // record would move it again. There is no fixpoint; a record that cannot survive being written down is
+  // not a record. So the pair is compared on its CONTENT, and this case is that invariant.
+  const root = mkdtempSync(path.join(os.tmpdir(), "citation-fixpoint-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  git("init", "-q");
+  git("config", "user.email", "case@example.com");
+  git("config", "user.name", "case");
+  mkdirSync(path.join(root, "scenarios"), { recursive: true });
+  writeFileSync(path.join(root, "scenarios", "the-case.test.mjs"), "export const theCase = 1;\n");
+  git("add", ".");
+  git("commit", "-q", "-m", "the case lives in the pair");
+  const headBefore = git("rev-parse", "HEAD");
+
+  const excluded = { excludePaths: ["evidence"] };
+  const recordedPair = treeIdentity(PAIR_NAME, root, excluded);
+  const pair = writePair(root, { pair: recordedPair });
+
+  const before = citation([], { env: { CITATION_CERTIFICATE: pair.json }, pair: recordedPair });
+  assert.equal(before.code, 0, `a fresh record must be citable: ${before.out}${before.err}`);
+  assert.equal(before.last, CITABLE_LINE);
+
+  // PUBLISH IT — the plain act of committing a record into the pair, which is what the pair is for.
+  git("add", "evidence");
+  git("commit", "-q", "-m", "evidence: two-agents");
+  assert.notEqual(git("rev-parse", "HEAD"), headBefore, "committing the record DOES move the pair's head: the premise of the defect");
+
+  const afterPair = treeIdentity(PAIR_NAME, root, excluded);
+  assert.notEqual(afterPair.head, recordedPair.head, "so the head the record names is now a different sha");
+  for (const field of ["diffHash", "untracked", "untrackedDigest"]) {
+    assert.equal(afterPair[field], recordedPair[field], `${field} is a compared field of the pair and it did not move`);
+  }
+  if ("headTreeHash" in recordedPair) {
+    assert.equal(
+      afterPair.headTreeHash,
+      recordedPair.headTreeHash,
+      "headTreeHash is the pair's CONTENT, and the record's own bytes are excluded from it",
+    );
+  }
+
+  // THE INVARIANT, through the program's own door: the record is STILL CITABLE after being committed.
+  const after = citation([], { env: { CITATION_CERTIFICATE: pair.json }, pair: afterPair });
+  assert.equal(after.code, 0, `a record must survive its own publication: ${after.out}${after.err}`);
+  assert.equal(after.last, CITABLE_LINE);
 });
 
 test("S5: the ORDER is part of the rule — a record failing two checks names the EARLIER one", (t) => {
@@ -762,11 +935,13 @@ test("S8: the index page lists five verbs in one sentence, and citation's page s
   assert.match(page, /make target: citation/);
   // The guarantees state the six checks AND their order, the human's flag, and the publishable half.
   assert.match(page, /SIX CHECKS IN THIS ORDER/);
-  for (const subject of ["schema", "sha256", "CERTIFIED", "EQUALS", "--local-only", "untrackedDigest", "pair"]) {
+  for (const subject of ["schema", "sha256", "CERTIFIED", "EQUALS", "--local-only", "untrackedDigest", "headTreeHash", "pair"]) {
     assert.ok(page.includes(subject), `the page names ${subject} as one of the checks`);
   }
   assert.doesNotMatch(page, /\bancestor\b/, "the page never calls the rule an ancestry rule: the equality replaced it");
-  assert.match(page, /third tree/i, "and a v1 record is refused for a named reason");
+  assert.match(page, /identity changed/i, "and a record of an older schema is refused for a named reason");
+  assert.match(page, /re-certify/i, "with its remedy, not just its diagnosis");
+  assert.match(page, /survive its own publication/i, "the page states why the pair is compared by content");
   assert.match(page, /the claim is theirs/);
   assert.match(page, /publishable[\s\S]*compared in BOTH modes/);
   // And the doesNot half: three things it explicitly refuses to be.

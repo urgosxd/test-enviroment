@@ -26,6 +26,19 @@
  * very program writes it, so counting those bytes would let record #2 invalidate record #1), and
  * `citation` compares the pair in BOTH modes while component drift stays LOCAL-ONLY-only.
  *
+ * ## The pair is compared on its CONTENT, because a record must survive its own publication
+ *
+ * `certify` writes its record INTO the pair repository, so PUBLISHING a record moves the pair's HEAD —
+ * which is the head a record naming the pair would be compared against. Comparing it there would make
+ * every record uncitable the moment it was committed, and there is no fixpoint: re-certifying writes a
+ * record naming the pre-commit head and committing that record moves it again. So the pair's identity
+ * carries `headTreeHash` — the tree HEAD holds for the paths that are not excluded — and `citation`
+ * compares that instead (`PAIR_COMPARED_FIELDS`). `pair.head` STAYS in the record because a human reads
+ * it, annotated as INFORMATIONAL so no reader has to guess which of the two is compared. It could not
+ * simply be dropped: a COMMITTED rewrite of the case file leaves the pair clean — empty tracked diff,
+ * empty untracked set, the clean digest — so without a content digest nothing here would notice that
+ * the assertion changed.
+ *
  * ## Three phases, and NOTHING shared between them
  *
  *   node scripts/certify.mjs plan            resolve both identities, decide the mode, refuse early
@@ -133,17 +146,46 @@ export const LOCAL_ONLY_REASON = "it describes bytes nobody else can reproduce, 
 export const PUBLISHABLE_REASON = "both component trees are clean at the recorded HEADs, so two commit SHAs name these exact bytes";
 
 /** The record format's id. A reader that does not know it is reading a format it was never promised. */
-export const SCHEMA = "testenv/certificate/v2";
+export const SCHEMA = "testenv/certificate/v3";
 
 /**
- * The id a record carried BEFORE the subject gained a third tree.
+ * WHICH FIELDS OF AN IDENTITY ARE COMPARED, and by whom — declared HERE, by the format's owner, because
+ * the record itself states the rule it is read under.
  *
- * Spelled here so `citation` can refuse a v1 record with a sentence about the CHANGE instead of a
- * generic "another schema" refusal: a v1 record is not a stranger, it is this record's own previous
- * shape, and comparing it against three trees would be silently inventing a pair identity it never
- * carried.
+ * The two lists differ in exactly one field, and that one field is the whole reason this unit exists.
+ *
+ * A COMPONENT is compared on `head` (`scripts/repositories.mjs`'s `treeIdentity`), because a component
+ * is a repository this environment only ever READS: its commits are immutable and still exist wherever
+ * the working trees have gone, so the commit sha names those bytes forever.
+ *
+ * The PAIR is compared on `headTreeHash` and NOT on `head`, because this toolbox writes its own record
+ * INTO the pair repository. Publishing a record moves the pair's HEAD, so comparing HEAD there would
+ * make a record uncitable the moment it is committed — and there is no fixpoint, because re-certifying
+ * writes a record naming the pre-commit head and committing that record moves it again. What pinning a
+ * clean tree's CONTENT needs is the tree digest, which does not move when the record is committed and
+ * does move when a byte of the case file does, including a committed rewrite that leaves the tree clean
+ * and therefore invisible to `diffHash` and to the untracked pair.
+ *
+ * These are CONSTANTS and not a reader of the record's own claim: a record is a file this program did
+ * not write in this process, so the rule that decides which fields are compared belongs to the reader.
+ * The record carries the same lists as `comparedFields` and `headInformational` so that a human reading
+ * it is told what the citation will do, not so that the citation can be told what to do.
  */
-export const SCHEMA_V1 = "testenv/certificate/v1";
+export const COMPONENT_COMPARED_FIELDS = Object.freeze(["head", "diffHash", "untracked", "untrackedDigest"]);
+
+/** The pair's compared fields: its CONTENT, never the commit sha that publishing a record moves. */
+export const PAIR_COMPARED_FIELDS = Object.freeze(["headTreeHash", "diffHash", "untracked", "untrackedDigest"]);
+
+/**
+ * WHAT `pair.head` IS, said in the record itself.
+ *
+ * It stays in the record because a human reads it — it says which commit the case bytes were laid on,
+ * and somebody looking at the pair's log needs that — and it is stated as INFORMATIONAL because the
+ * record also prints `headTreeHash`, and a reader must not have to guess which of the two a citation
+ * reads. The invariant is the sentence: a record must survive its own publication.
+ */
+export const PAIR_HEAD_INFORMATIONAL =
+  "INFORMATIONAL only: the pair's head is printed for a human and NEVER compared, because this tool publishes records INTO the pair — committing one moves that head — and a record must survive its own publication";
 
 /**
  * THE PAIR IS THE THIRD TREE, and its name in a record.
@@ -160,9 +202,10 @@ export const PAIR_NAME = "pair";
  * `certify` writes `evidence/<feature>/` INTO the pair. If those bytes counted, writing record #2
  * would move the pair's identity and therefore invalidate record #1 — every feature would poison the
  * next one, and a feature could never be re-certified against an unchanged tree. So the directory is
- * excluded from the pair's untracked listing, from its tracked diff and from its changed paths, and
- * the exclusion is stated in the record's own prose because a reader will ask why the identity
- * ignores a directory they can see.
+ * excluded from the pair's untracked listing, from its tracked diff, from its changed paths AND from
+ * its `headTreeHash`, and the exclusion is stated in the record's own prose because a reader will ask
+ * why the identity ignores a directory they can see. The `headTreeHash` half is what makes the rule hold
+ * through the ONE act that matters: committing the record, which puts those bytes into HEAD.
  */
 export const PAIR_EXCLUDED_PATHS = Object.freeze(["evidence"]);
 
@@ -209,7 +252,7 @@ export const NOT_COVERED = Object.freeze([
     // timestamps: git's blob hash is content only, so two trees differing only that way answer one
     // identity, and a reader is told so rather than left to assume otherwise.
     id: "untracked-contents",
-    text: "the CONTENT of an untracked path is bound by `untrackedDigest` (a sha256 over the sorted path and git-blob-sha pairs), so editing a file that is already untracked moves the identity — what it does NOT bind is a file's MODE and its timestamps, so two trees that differ only that way answer one identity",
+    text: "the CONTENT of an untracked path is bound by `untrackedDigest` (a sha256 over the sorted path and git-blob-sha pairs), so editing a file that is already untracked moves the identity — what it does NOT bind is that SAME path's MODE and its timestamps, so two trees whose only difference is the mode or the mtime of an UNTRACKED file answer one identity (a COMMITTED path is a different matter: `headTreeHash` is git's own listing, which carries each entry's mode)",
   },
   {
     // THE CONSEQUENCE OF THE SUBJECT GAINING A THIRD TREE, stated plainly: three trees were measured,
@@ -439,6 +482,10 @@ export function scenarioOf(exitCode, artifact) {
  * subject (feature, mode, identities, tool). That is what `plan` compares an existing record against,
  * which is why a displacement is refused BEFORE seventeen minutes of stack building rather than after.
  *
+ * THE PAIR'S ANNOTATION IS COMPOSED HERE, ONCE: `headInformational` says what `pair.head` is (a fact for
+ * a human, compared by nothing) and `comparedFields` says what the pair IS compared on. Both renderings
+ * therefore carry the same rule, and a reader of the record is told what the citation will do.
+ *
  * @param {{feature: string, decision: object, identities: object[], pair: object, tool: object,
  *          images: object[], scenario: object|null, generatedAt: string|null}} input
  * @returns {{record: object, json: string, text: string}}
@@ -446,6 +493,11 @@ export function scenarioOf(exitCode, artifact) {
 export function composeRecord({ feature, decision, identities, pair, tool, images, scenario, generatedAt }) {
   const localOnly = decision.mode === MODE_WORKING_TREE;
   const verdict = scenario !== null && scenario.exit === 0 ? "CERTIFIED" : "NOT CERTIFIED";
+  const recordedPair = {
+    ...pair,
+    headInformational: PAIR_HEAD_INFORMATIONAL,
+    comparedFields: [...PAIR_COMPARED_FIELDS],
+  };
 
   const record = {
     schema: SCHEMA,
@@ -465,7 +517,7 @@ export function composeRecord({ feature, decision, identities, pair, tool, image
     // THE THIRD TREE, in its own field rather than inside `components`: `components` is the pair of
     // trees whose drift check is LOCAL-ONLY-only, and the pair is compared in BOTH modes because it
     // is where the ASSERTION lives. One array holding both would make one rule impossible to state.
-    pair,
+    pair: recordedPair,
     images,
     scenario,
     verdict,
@@ -507,6 +559,11 @@ function recordText(record) {
   );
   lines.push(`    path: ${record.pair.path}`);
   lines.push(`    untrackedDigest: ${record.pair.untrackedDigest}`);
+  lines.push(`    headTreeHash: ${record.pair.headTreeHash} (the CONTENT of HEAD, and what this record is compared on)`);
+  lines.push(
+    `    head: ${record.pair.headInformational ?? PAIR_HEAD_INFORMATIONAL}`,
+  );
+  lines.push(`    compared fields: ${(record.pair.comparedFields ?? PAIR_COMPARED_FIELDS).join(", ")}`);
   lines.push(
     `    EXCLUDED from this identity: ${PAIR_EXCLUDED_PATHS.map((excluded) => `${excluded}/`).join(", ")} — this tool writes this very record there, so if those bytes counted, writing record #2 would invalidate record #1 and every feature would poison the next`,
   );

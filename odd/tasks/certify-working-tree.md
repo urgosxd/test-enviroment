@@ -185,32 +185,55 @@ S15. THE PAIR IS A THIRD IDENTITY, AND THE RECORD SAYS SO.
   a. The case file lives in the pair now and the case is what the certificate ASSERTS, so the pair is
      part of the subject: `certify` records a THIRD identity named `pair`, resolved through
      `scripts/pack.mjs`'s `resolvePairRoot()` joined onto this repository's root, in the shape a
-     component is recorded in — `head`, `branch` (or `detached`), `dirty`, `changed`, `diffHash`,
-     `untracked`, `untrackedDigest`. It is a top-level `pair` field and not a third element of
-     `components`, because `components` is the two trees whose drift check is LOCAL-ONLY-only and the
+     component is recorded in — `head`, `headTreeHash`, `branch` (or `detached`), `dirty`, `changed`,
+     `diffHash`, `untracked`, `untrackedDigest`. It is a top-level `pair` field and not a third element
+     of `components`, because `components` is the two trees whose drift check is LOCAL-ONLY-only and the
      pair is compared in both modes: one array could not state either rule.
   b. THE PAIR'S OWN RECORD OUTPUT IS EXCLUDED FROM ITS IDENTITY. The tool writes
      `evidence/<feature>/` INTO the pair, so if those bytes counted, writing record #2 would
      invalidate record #1 and every feature would poison the next one. `evidence/` is therefore left
-     out of the pair's untracked listing, its tracked diff and its changed paths, and the exclusion is
-     stated in the record's own prose under the pair's line, because a reader will ask why the
-     identity ignores a directory they can see.
+     out of the pair's untracked listing, its tracked diff, its changed paths AND its `headTreeHash`,
+     and the exclusion is stated in the record's own prose under the pair's line, because a reader will
+     ask why the identity ignores a directory they can see.
   c. `citation` compares the pair's identity in BOTH modes, not only for a LOCAL-ONLY record: a
      component's commits are immutable and still exist wherever the working trees went, but the pair
      is where the ASSERTION lives, so a citation has to know the case has not moved. Component drift
      stays LOCAL-ONLY-only, exactly as it was. That asymmetry has one reason: components are commits,
-     the pair is the assertion.
-  d. THE SCHEMA ID IS `testenv/certificate/v2`, because the subject gained a third tree. A v1 record
-     is REFUSED by `citation` with ONE sentence saying what changed (the subject gained a third tree)
-     and what to do (re-certify), and is never silently compared against three trees. The pair's two
-     v1 records from the previous run are left where they are: they are now refused, and the live
-     proofs displace them with `--replace`.
+     the pair is the assertion — and it is why the pair is compared on the FIELDS of g. and the
+     components on `head`.
+  d. THE SCHEMA ID IS `testenv/certificate/v3`, because the pair's identity changed MEANING — from the
+     commit the record was published at to the CONTENT of that commit. A record whose schema is NOT the
+     one this repository writes is REFUSED by `citation` with ONE GENERIC sentence naming the schema
+     found, the schema written and the fact that the subject's identity changed, so the remedy is to
+     re-certify: one sentence for every older version, never a clause accumulated per version, and never
+     a silent comparison of two formats that mean different things by the same field. The pair's two v2
+     records from the previous run are left where they are: they are now refused, and the live proofs
+     displace them with `--replace`.
   e. `notCovered` gains a SIXTH entry, `three-trees`, and keeps the five ids before it: "this
      certificate describes THREE trees — backend, frontend and pair — and says nothing about what the
      products' own suites would have said".
-  f. THE COST IS STATED RATHER THAN HIDDEN: a PUBLISHABLE record now stops being citable when the
-     pair moves, so it must be re-certified. That is what binding the assertion costs, and an
-     unbound assertion was the alternative.
+  f. THE COST IS STATED RATHER THAN HIDDEN: a PUBLISHABLE record stops being citable when the pair's
+     CONTENT moves, so it must be re-certified. That is what binding the assertion costs, and an
+     unbound assertion was the alternative. Publishing the record is NOT such a move, which is the point
+     of g.
+  g. THE PAIR IS COMPARED BY ITS CONTENT, AND THE INVARIANT IS ONE SENTENCE: A RECORD MUST SURVIVE ITS
+     OWN PUBLICATION. This tool writes the record INTO the pair, so committing it moves the pair's HEAD,
+     and there is no fixpoint — re-certifying would write a record naming the pre-commit head, and
+     committing that record would move it again. So the pair's identity gains `headTreeHash`: the sha256,
+     written `sha256:<hex>`, of the bytes of git's own `ls-tree -r --full-tree HEAD` listing for the paths
+     that are not excluded — each entry carrying mode, type, object sha and path, in git's own order, with
+     the kept entries joined by a NUL byte (a NEWLINE join answers a DIFFERENT hash, so this separator is
+     part of the fact and not a formatting detail). The exclusion is applied to that listing and NOT as a
+     pathspec, because `ls-tree` refuses the pathspec magic: `fatal: :(exclude)evidence: pathspec magic not
+     supported by this command: 'exclude' (mnemonic: '!')`. `pair.head` STAYS in the
+     record as INFORMATIONAL, because a human reads it and nothing compares it; the pair's COMPARED
+     fields are `headTreeHash`, `diffHash`, `untracked` and `untrackedDigest`; and every `citation`
+     refusal about the pair names the field that moved and says why the pair is compared by content.
+     `head` could not simply be dropped: a COMMITTED rewrite of the case file leaves the pair clean —
+     empty tracked diff, empty untracked set, the clean digest — so without a content digest nothing here
+     would notice that the assertion changed. A directory that is not a checkout, or whose HEAD cannot be
+     read, is a REFUSAL naming the directory and never a hash of nothing. Components keep comparing
+     `head`, because nothing in this environment writes to them.
 
 ## Log
 
@@ -1480,3 +1503,245 @@ and `git log --format='%H %s' initial..HEAD` printing the six commits named at t
 `git merge-base --is-ancestor 5fc3075e52798d8f0e6d92e6b73934b354cec459 HEAD` exit 0. No code, no test, no
 `Makefile` recipe, no pair file and no product checkout was touched by this unit, and no commit was made by it:
 the commit carrying this entry is the Lead's, and it is the one that makes refusal (c) observable.
+
+L18 — D4, THE LAST CODE UNIT, AND THE DEFECT THAT MADE IT NECESSARY: A RECORD COULD NOT SURVIVE ITS OWN
+PUBLICATION. One work unit, NOT committed; every number below was observed in this session at head
+`1b793382c9a03c1069d0ce4989ff9ccfb7744af9` (`git rev-parse HEAD`), and every `./bin/testenv` invocation
+carried `TESTENV_PACK=/home/urgosxd/Desktop/ofk/pairs/llmwiki-agentdoc` (S10). No row of `## Tasks` was
+touched: there is no `T#` row for this unit and this entry is where it is recorded.
+FIRST, BECAUSE L17 LEFT IT OPEN AND THIS ENTRY IS ITS OBSERVATION, NOT A REWRITE OF L17: L17 recorded refusal
+(c) (machinery moved) as EXPECTED AND PENDING the close-out commit. It has now been OBSERVED. At core HEAD
+`1b793382c9a03c1069d0ce4989ff9ccfb7744af9`, the machinery AS IT WAS at that commit (the v2 `citation.mjs`,
+taken from `git archive 1b79338` into a scratch directory outside every repository) judging the pair's own
+`evidence/two-agents/certificate.json` returns **exit 1** with
+`REFUSED 4. the record was written by THIS machinery at 5fc3075e52798d8f0e6d92e6b73934b354cec459, and the
+machinery here is now a DIFFERENT sha, 1b793382c9a03c1069d0ce4989ff9ccfb7744af9 (it is not this checkout's
+HEAD): a record cannot outlive the code that produced it, so this one may not be cited here` — while
+`git merge-base --is-ancestor 5fc3075e52798d8f0e6d92e6b73934b354cec459 HEAD` still exits **0 (YES)**. That
+is exactly the pair of facts L17 predicted, measured rather than restated.
+THE DEFECT A PRE-FLIGHT FOUND BEFORE ANY COMMIT, and it is fatal to the whole feature as D3 left it. Both
+v2 records name `pair.head = aca520b6c33c8ec6d7f307b19105dbeaaea3b03e`, and `citation`'s check 6 compared the
+pair on `head`, `diffHash`, `untracked` and `untrackedDigest` in BOTH modes. THE DIAGNOSIS IS ONE SENTENCE:
+this tool writes its record INTO the pair repository, so COMMITTING the record moves the very head the record
+is compared against — and THERE IS NO FIXPOINT, because re-certifying would write a record naming the
+PRE-commit head and committing that record would move it again. A record that cannot survive being written
+down is not a record. The `evidence/` exclusion had been applied to the pair's tracked diff, its untracked
+listing and its changed paths for exactly this reason and was NOT applied to `head`, which is the field that
+saw the commit.
+DROPPING `head` WAS REJECTED, and the reason is the half a reader will want: a COMMITTED rewrite of the pair's
+case file leaves the pair CLEAN — empty tracked diff, empty untracked set, the clean digest — so a comparison
+of the other three fields would answer "the bytes have not moved" about an assertion that changed. `head`
+matters because it is what pins a clean tree's CONTENT; the problem is not that it is the wrong fact, it is
+that the COMMIT SHA is the wrong SPELLING of it for a repository this tool writes to.
+THE FIX. (1) `scripts/repositories.mjs` exports `headTreeHash(dir, {excludePaths, name})`: the sha256, written
+`sha256:<hex>`, of the bytes of git's own `ls-tree -r --full-tree HEAD -- .` listing for the paths that are not
+excluded — each entry carrying mode, type, object sha and path, in git's own order, with the KEPT ENTRIES
+JOINED BY A NUL BYTE — and `treeIdentity()` carries it
+on every identity. The code states why the field exists rather than `head` (a component's head is a stable fact
+about a tree this environment never writes to; the pair's is not, for the reason above). The assignment's
+literal pathspec COULD NOT BE COMPOSED: `git ls-tree -r --full-tree HEAD -- . ':(exclude)evidence'` answers
+`fatal: :(exclude)evidence: pathspec magic not supported by this command: 'exclude' (mnemonic: '!')` — measured
+before anything was written — so the exclusion is applied to git's own `-z` listing instead: same entries, same
+order, NUL-framed so a path containing a line break cannot make two different trees serialise alike. THE
+SEPARATOR IS PART OF THE VALUE, which the independent verification measured: on the live pair the same 56
+entries NUL-joined answer `sha256:204bd952bec18cf11b327c1a13e3fbe806f53baa427890a300f58fb5fa1a21d9`, and
+NEWLINE-joined answer a different digest — so an earlier version of this entry and of S15g that said "one entry
+per line" described a hash neither the record nor the code carries. Both sentences now say what the code does;
+no code changed for it, because both sides of the comparison already call one function. A
+directory that is not a checkout, whose HEAD cannot be read, or that does not exist is a REFUSAL naming the
+directory, because a digest of nothing would compare EQUAL to another unreadable tree. (2) `scripts/certify.mjs`
+moves `SCHEMA` to `testenv/certificate/v3` (the pair's identity changed MEANING, from the commit to its
+content) and declares BOTH comparison rules where the format lives —
+`COMPONENT_COMPARED_FIELDS = [head, diffHash, untracked, untrackedDigest]` and
+`PAIR_COMPARED_FIELDS = [headTreeHash, diffHash, untracked, untrackedDigest]` — with `pair.head` KEPT and
+annotated in the record as `headInformational` (the sentence: printed for a human and NEVER compared, because
+this tool publishes records INTO the pair and a record must survive its own publication) plus
+`comparedFields`. `SCHEMA_V1` is DELETED: a per-version sentence is exactly what d. now forbids.
+(3) `scripts/citation.mjs` compares the pair on those four fields and never on `head`, `compareIdentities()`
+takes the field list (defaulting to the component rule), every pair refusal carries the rule in words ("the
+pair is compared by its CONTENT — headTreeHash, diffHash, the untracked count and untrackedDigest — and NOT by
+its head, because this tool publishes records INTO the pair: committing one moves that head, and a record must
+survive its own publication"), and the two schema branches became ONE GENERIC MIGRATION REFUSAL, observed live
+below. The TWO LISTS ARE CONSTANTS rather than a reader of the record's own `comparedFields`, because a record
+is a file this program did not write: the rule that decides which fields are compared belongs to the reader,
+and the record carries the same lists so a human is told what the citation will do — not so the citation can be
+told what to do.
+RED, OBSERVED, PER CASE, BEFORE THE IMPLEMENTATION. Wave 1, the cases that reach the fix through existing
+exports only: `node --test scripts/citation.test.mjs` → **35 tests, 29 pass, 6 fail, exit 1**, and every failure
+is the defect or the sentence it lacked:
+  * the INVARIANT, on a real pair repository — commit the record into the pair and cite it again — failed with
+    `a record must survive its own publication: … REFUSED 6. pair: head was 69323dd8260932a44435f2d6f16105268f283d7d
+    in the record and is now acdf99a3ace859bf41315ca149ae565eb37bd8e3 …`. One commit, and the record is dead:
+    that measurement IS the pre-flight's diagnosis, driven through the program's door.
+  * a COMMITTED byte in a tracked case path failed on `The input did not match the regular expression
+    /headTreeHash/` — the old refusal named `head` instead (`pair: head was 9a7c1f2e… and is now 0000…`), which
+    is the field that must not be compared.
+  * the four-field case and the INFORMATIONAL annotation failed the same way (`record.pair.headInformational`
+    was `''` and `comparedFields` did not exist).
+  * a v2 record was ACCEPTED: `expected a verdict (1), got 0: PASS 1. … carrying schema testenv/certificate/v2`.
+  * the citation PAGE failed its new pins (`headTreeHash`, `identity changed`, `survive its own publication`).
+Wave 2, the two cases that call the new primitive: `node --test scripts/certify.test.mjs` →
+`SyntaxError: The requested module './repositories.mjs' does not provide an export named 'headTreeHash'`,
+exit 1 — the capability's absence, the same shape L5 and L8 recorded.
+GREEN, AFTER: `node --test scripts/certify.test.mjs scripts/citation.test.mjs scripts/surface-sentences.test.mjs`
+→ **73 tests, 73 pass, 0 fail, exit 0** (certify **35**, citation **35**, surface-sentences **3**);
+`TESTENV_PACK=… node --test scenarios/lib/lane.population.test.mjs` → **6 tests, 6 pass, 0 fail, 0 skipped,
+exit 0**. PRESERVE: the case that already owned refusal (b) — an UNCOMMITTED byte in the pair's case file,
+refused through `diffHash` in both modes — still passes and now also asserts `pair: diffHash was`, so the content
+rule is proven NOT to have weakened it; the existing pair drift case, the displacement pair, the flag-table pin,
+the `--sha256` normalisation, the machinery equality and the untracked-digest cases all stayed green untouched.
+THE NEW CASES, in the order they matter: the invariant above; a COMMITTED byte in a tracked case path refuses in
+BOTH modes with no flag on the publishable record, and the sentence names `headTreeHash` and never `pair: head
+was`; the pair's four compared fields each refuse when they alone move (`diffHash`, `untrackedDigest`,
+`untracked`, `headTreeHash`); `pair.head` differing by ONE CHARACTER with `headTreeHash` matching is CITABLE,
+which is the assertion that the comparison does not read the head; a v2 record is refused by ONE sentence; and
+the primitive's own case: `headTreeHash` ignores a record COMMITTED under `evidence/` (while answering a
+DIFFERENT digest for the same tree with the exclusion absent, so the fixture is real), moves for one committed
+byte in the case file, moves for a NEW tracked file and for a DELETION, and is REFUSED by name for a directory
+that is not a checkout, for a checkout with no commit, and for a path that does not exist.
+THE GENERIC MIGRATION REFUSAL, VERBATIM, driven live against the pair's own record:
+`REFUSED 1. /home/urgosxd/Desktop/ofk/pairs/llmwiki-agentdoc/evidence/two-agents/certificate.json carries
+schema 'testenv/certificate/v2', and this repository writes 'testenv/certificate/v3' — the subject's IDENTITY
+changed between those formats, so a record of that shape cannot be compared with these bytes: re-certify the
+feature with this machinery to write a 'testenv/certificate/v3' record`, then `citation: REFUSED - …` and the
+CLI's `That is exit 1, not 2: your input was valid and the recipe ran.` — `./bin/testenv citation --certificate
+…/evidence/two-agents/certificate.json` → **exit 1**. It names the schema found, the schema written, the change
+and the remedy, in one sentence, for ANY older version.
+THE FIELD LIST AND THE HEAD, in the one paragraph the assignment asked for: the pair is compared on
+`headTreeHash`, `diffHash`, `untracked` and `untrackedDigest`; `pair.head` is in the record because a human
+reads it — it says which commit the case bytes were laid on, and somebody looking at the pair's log needs that —
+and it is not in the comparison because THIS TOOL WRITES THE RECORD INTO THE REPOSITORY WHOSE HEAD IT WOULD BE
+COMPARING. Comparing it would make every record uncitable the moment it was committed, and re-certifying cannot
+repair it, because a record naming the pre-commit head is moved by the very commit that publishes it. The
+content digest is the same fact spelled so that publishing cannot change it, and it is not a weaker fact: a
+committed rewrite of the case file leaves the pair clean and every other compared field identical, and
+`headTreeHash` is the only field that sees it.
+ONE SENTENCE THE ASSIGNMENT DID NOT NAME, TIGHTENED BECAUSE THE FIX MADE IT READ BROADER THAN IT IS: the
+`untracked-contents` entry of `notCovered` said the identity does not bind "a file's MODE and its timestamps, so
+two trees that differ only that way answer one identity". That is true of an UNTRACKED path and is now FALSE as
+written for a TRACKED one, because `headTreeHash` is git's own `ls-tree` listing and therefore carries each
+entry's mode. The text now scopes itself ("that SAME path's MODE … of an UNTRACKED file") and states the other
+half ("a COMMITTED path is a different matter: `headTreeHash` is git's own listing, which carries each entry's
+mode"). The id is unchanged — it is the stable contract — and the case that owns the limit (a `chmod` on an
+untracked file moving neither digest) still passes, because untracked content is still hashed as a blob.
+VERIFIED HERE, with exit codes. `./bin/testenv certify --help` → **exit 0**, and its second `pair` guarantee
+now reads "the pair is recorded with `headTreeHash` — the CONTENT of its HEAD — beside the head a human reads,
+because this verb publishes its record INTO the pair: committing one moves the pair's head, so the record is
+compared on its content and `pair.head` is INFORMATIONAL, never compared — a record must survive its own
+publication, and dropping the head instead would let a COMMITTED rewrite of the case file pass silently…"; its
+record guarantee now says `testenv/certificate/v3`. `./bin/testenv citation --help` → **exit 0**, with
+"the pair is compared by its CONTENT, not by its head: this tool publishes records INTO the pair, so committing
+one moves that head, and a record must survive its own publication. `headTreeHash` is the content of the pair's
+HEAD, so it ignores the record's own `evidence/` and still sees a COMMITTED rewrite of the case file — which
+`diffHash` and the untracked pair cannot, because such a rewrite leaves the tree clean. `pair.head` is printed
+for a human and never compared", its check-6 line naming `headTreeHash` and its schema line stating the ONE
+generic sentence.
+THE LIVE PAIR, READ-ONLY, AND THE HONEST SHAPE OF THIS MEASUREMENT: `headTreeHash` of
+`/home/urgosxd/Desktop/ofk/pairs/llmwiki-agentdoc` is
+`sha256:204bd952bec18cf11b327c1a13e3fbe806f53baa427890a300f58fb5fa1a21d9`, and WITH THE EXCLUSION ABSENT it is
+**the same value**. That is not the exclusion failing: HEAD there carries 56 entries and **none** of them is
+under `evidence/` (`git status --short` is exactly `?? evidence/`, and `git ls-tree -r --full-tree HEAD` lists
+nothing there), so the exclusion currently drops 0 of 56 and the two computations agree. The exclusion becomes
+load-bearing at exactly the act that kills the v2 identity — committing `evidence/` — which is why it is
+composed into this field rather than left to `diffHash` and the untracked pair: those two cannot see a commit.
+The pair was NOT modified by this unit: no write, no commit, no `git add` in it.
+DIFFERENTIAL CHECKS, because the diff changes shared code. `scripts/repositories.mjs`'s `treeIdentity()` is
+shared with `provenance` (through `inspect()`), and it gained a field, so both were compared against a copy of
+base `1b79338` (`git archive 1b79338 | tar -x -C $(mktemp -d)`, no `.git` copied, per L17's rule — with a
+`git init`/`git add -A` in the SCRATCH only, because `pack.yaml` reads the tracked surface with
+`git ls-files`):
+  * `node scripts/repositories.mjs provenance` → base **exit 0** / new **exit 0**, stdout and stderr
+    BYTE-IDENTICAL, and the same for `provenance --json`.
+  * `treeIdentity` itself, both implementations on the REAL trees (backend `llm-wiki-compiler`, frontend
+    `AgentDocumentor`, pair with `excludePaths: ["evidence"]`): **12 fields**, and **0 differing** once
+    `headTreeHash` is set aside — so the new field is an addition and nothing was redefined under a name a
+    reader already trusted.
+  * `--json` and `--make` differ ONLY in `REPO_CLONE_ROOT`/`REPO_RUN_ROOT`, which are derived from the
+    directory each copy lives in — an artefact of the scratch location, not a behaviour change.
+WHAT THIS ENTRY DOES NOT CLAIM, named so nothing here reads as more than it is. NO live `certify` run: this
+unit may not build, start the lane or write into the pair, so no v3 record exists yet and NO record on disk
+has been re-certified — the pair's two v2 records are REFUSED today (measured above) and re-certifying them is
+the next unit's job. The v3 record SHAPE is proven offline only (through `composeRecord` and the real
+`treeIdentity`, including the `headInformational`/`comparedFields` annotation and the page). No review tool ran
+and none is claimed. S15's row and every earlier Log entry were left as written: `SCHEMA_V1`, the "v2" schema
+sentences in L15/L16/L17 and the "cost" paragraph of S15f are now HISTORY, corrected where a reader will look
+(S15a–d, S15f–g, the two verb pages, the two module docblocks) and dated here rather than edited in place.
+THE FILES THIS UNIT CHANGED, and nothing else: `scripts/repositories.mjs` (`headTreeHash` + the identity field),
+`scripts/certify.mjs` (v3, the two field lists, the pair annotation, the page prose), `scripts/citation.mjs`
+(the content comparison, the generic migration refusal, the rule in every pair sentence),
+`scripts/cli.mjs` (the two pages), `scripts/certify.test.mjs`, `scripts/citation.test.mjs`, and this document.
+No `Makefile`, no pair write, no product write, no docker, no commit. `git status --short` shows exactly those
+seven paths and no scratch or cache artefact. Scratch directory created outside the worktree and NOT removed by
+this unit: `/tmp/gpaIKDqd/tmp.gmAQHLb8uv` (the base-commit copy used for the differential), plus the two
+`/tmp/d4-*-help.txt` captures.
+RISK, stated rather than mitigated: item 3 (the record format moves to v3 and the pair's rule changes MEANING,
+so every record that exists today — the pair's two — is refused: a contract others consume, and records that
+were citable yesterday are not today) and item 6 (an identity that ignores the wrong thing is invisible without
+a probe, which is exactly the defect this unit fixes: the previous rule looked right and compared a field the
+tool itself moves). Counterweights taken: the invariant is a case on a REAL repository whose RED was the defect
+itself; `head` was not deleted but demoted, and its demotion is pinned by a fixture whose head differs by one
+character; the exclusion is proven to leave a COMMITTED record invisible while still seeing a new tracked file
+and a deletion; and the two shared-code paths were diffed against the base rather than trusted.
+
+ROUND 2, AFTER THE INDEPENDENT VERIFICATION (same work unit, still NOT committed). The verification returned
+PASS with no blockers, and proved behaviourally the thing this round had only argued: a record cannot REDUCE
+what is checked by editing its own `comparedFields`. It left two advisories, and this round closes both, adds
+the two probes it handed back, and changes NO behaviour — every fix below is a sentence, a list, or a test.
+ADVISORY A, CLOSED — A SENTENCE A READER COULD NOT REPRODUCE. S15g and this entry said the tree digest is over
+entries "one entry per line", while the code NUL-frames them (`kept.join("\u0000")`, which is also why the
+exclusion could not be a pathspec). The verification measured the difference: NUL-joined gives
+`sha256:204bd952…` on the live pair and NEWLINE-joined gives another digest, so a reader following the Spec
+would compute a hash the record does not carry. Both sentences now say what the code does — each entry carrying
+mode, type, object sha and path, in git's own order, with the kept entries JOINED BY A NUL BYTE — state that the
+separator is part of the value, and cite the git error that forced the exclusion out of the pathspec
+(`fatal: :(exclude)evidence: pathspec magic not supported by this command: 'exclude' (mnemonic: '!')`). The code
+is NOT changed for this: both sides of the comparison call one function, and the honest direction to repair a
+difference between prose and a shared implementation is the prose. `scripts/repositories.mjs`'s docblock needed
+the same one-line correction (it said "the digest is the sha256 of those entries" and then described the
+framing two sentences later).
+ADVISORY B, CLOSED — AN INCOMPLETE LIST ON A PAGE. `certify --help` enumerated the identity fields without
+`headTreeHash`, which every identity carries and which the pair is compared on. The sentence is now complete and
+still one sentence a reader can check against the record: "each recorded as `path`, `head`, `headTreeHash` (the
+CONTENT of that HEAD), `branch` (or `detached`), `dirty`, `changed`, `diffHash`, `untracked` (the count) and
+`untrackedDigest`". `untracked` became a backticked FIELD NAME rather than "the untracked count" for the same
+reason. And the completeness is now MECHANICAL rather than reviewed by eye: the new case "S8: the certify page's
+field list is COMPLETE" builds a record through `certify`'s own `record` phase, reads the field names out of the
+pair block that `certificate.txt` PRINTS (`x=` on the summary line, `label:` on the lines below it), and asserts
+that the page's sentence names every one of them. A field added to the record without a page line goes red. That
+case found `untracked` on its first run, which is what made the second half of this fix.
+THE TWO PROBES THE VERIFICATION HANDED BACK, committed with their assertions.
+  * "the record cannot REDUCE what is compared — its own comparedFields is PRINTED and never OBEYED". A record is
+    forged on disk with `pair.comparedFields = ["head"]`, and BOTH directions are asserted: a head that differs
+    by ONE CHARACTER with every content field matching is still CITABLE (so the forged list cannot NARROW the
+    check), and a moved `headTreeHash` still REFUSES naming it while the record does not list it at all (so the
+    forged list cannot REMOVE a check) — plus an EMPTY list, which is not an exemption either. The record's own
+    page line (`compared fields: headTreeHash, diffHash, untracked, untrackedDigest`) is asserted too, because the
+    claim being pinned is "printed and never obeyed", not "absent".
+    RED, OBSERVED, by weakening `cite()` to obey the record —
+    `compareIdentities([record.pair], [currentPair], record.pair.comparedFields ?? PAIR_COMPARED_FIELDS)` — which
+    is exactly the defect the probe exists for: `node --test scripts/citation.test.mjs` → 36 tests, 35 pass,
+    **1 fail**, the case failing with `the record's own field list was obeyed: … PASS 5. …` (the forged `["head"]`
+    refused the one-character-off head). Restored, `diff -q` against a pre-weakening copy: BYTE-IDENTICAL.
+  * "headTreeHash carries each entry's MODE — a COMMITTED chmod moves it, an UNTRACKED one moves nothing". This is
+    what makes the record's `untracked-contents` limit ("no MODE bound") TRUE of an untracked path and not a
+    blanket claim: on a real repository with `core.fileMode` asserted `true`, a `chmod 755` of an UNTRACKED file
+    moves neither `untrackedDigest` nor `headTreeHash`, while a COMMITTED `chmod` leaves the tree CLEAN
+    (`diffHash` is the clean constant, `dirty: false`) and moves `headTreeHash` — the mode is in git's `ls-tree`
+    line, so the content digest is the only field that can see it. The case also asserts the limit's own text
+    names UNTRACKED, MODE and `headTreeHash`.
+    RED, OBSERVED, by weakening `headTreeHash` to drop the mode from every hashed entry
+    (`entry.slice(entry.indexOf(" ") + 1)`, leaving `<type> <sha>\t<path>`): `node --test
+    scripts/certify.test.mjs` → 37 tests, 36 pass, **1 fail**, on `so the MODE has to be carried by HEAD's
+    content, and it is`. Restored, `diff -q` against a pre-weakening copy: BYTE-IDENTICAL.
+THE CURRENT COUNTS, observed after this round (they supersede the 35/35/3 and 73 stated earlier in this entry,
+which were true when measured): `node --test scripts/certify.test.mjs` → **37 tests, 37 pass, 0 fail, exit 0**;
+`node --test scripts/citation.test.mjs` → **36 tests, 36 pass, 0 fail, exit 0**;
+`node --test scripts/surface-sentences.test.mjs` → **3 tests, 3 pass, 0 fail, exit 0** (76 in the one command);
+`TESTENV_PACK=… node --test scenarios/lib/lane.population.test.mjs` → **6 tests, 6 pass, 0 fail, 0 skipped,
+exit 0**. `./bin/testenv certify --help` → **exit 0** with the completed field list above;
+`./bin/testenv citation --certificate <pair>/evidence/two-agents/certificate.json` → **exit 1** with the same
+generic migration sentence (v2 found, v3 written, identity changed, re-certify). No code behaviour changed in this
+round: `scripts/certify.mjs`'s only edit is `notCovered`'s `untracked-contents` TEXT (the advisory-B-era wording,
+scoped to untracked paths) and `scripts/cli.mjs`'s only edit is the field-list sentence; `scripts/repositories.mjs`
+changed in its docblock only; `scripts/citation.mjs` is byte-identical to the version the verification passed.
+`git status --short` still shows exactly the seven authorized paths, and no commit was made.

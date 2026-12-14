@@ -230,6 +230,67 @@ export function trackedDiffHash(dir, pathspec = []) {
 }
 
 /**
+ * THE CONTENT OF A TREE AT HEAD: `sha256:<64 hex>` over git's own listing of the entries HEAD carries.
+ *
+ * WHY THIS FIELD EXISTS AT ALL, AND WHY IT IS THE PAIR'S AND NOT A COMPONENT'S. For a COMPONENT,
+ * `head` is a stable fact about a tree this environment never writes to: a commit sha names those bytes
+ * and goes on naming them, so a record can be compared against it forever. For the PAIR it is not, and
+ * the difference is this toolbox's own output: `certify` writes its record INTO the pair repository, so
+ * PUBLISHING a record moves the very head the record would be compared against. There is no fixpoint —
+ * re-certifying writes a record naming the PRE-commit head, and committing THAT record moves it again —
+ * so a pair identity built on `head` makes a record uncitable the moment it is committed: a record that
+ * cannot survive being written down. What the pair's identity needs is therefore its CONTENT: the tree
+ * HEAD carries, for the paths that are not excluded. That value does not move when this tool publishes
+ * a record, and it DOES move when a byte of the case file moves — INCLUDING a committed rewrite, which
+ * leaves the pair clean (empty tracked diff, empty untracked set, the clean digest) and which nothing
+ * else in this identity can see. That last sentence is why `head` could not simply be dropped.
+ *
+ * WHAT IS HASHED, and why the exclusion is applied here rather than as a pathspec: git's own `ls-tree`
+ * listing gives one entry per path — mode, type, object sha and path, in git's own order — and the digest
+ * is the sha256 of the KEPT entries JOINED BY A NUL BYTE (not by a newline: two joins are two different
+ * digests, and only the NUL join is unambiguous for a path that contains a line break). `ls-tree` does NOT
+ * support `:(exclude)` pathspec magic
+ * (measured: `fatal: :(exclude)evidence: pathspec magic not supported by this command`), so the
+ * exclusion is applied to the entries this module already asked git for: same entries, same order.
+ *
+ * A DIRECTORY THAT IS NOT A CHECKOUT, or whose HEAD cannot be read, is a REFUSAL naming the directory —
+ * never a digest of nothing. A digest of nothing would compare EQUAL to another unreadable tree, and two
+ * unknown trees would then identify each other.
+ *
+ * @param {string} dir the checkout to read HEAD's content from
+ * @param {{excludePaths?: string[], name?: string}} [options] repository-relative directories to leave
+ *   out, and the name to prefix a refusal with (the component's name, when one is available)
+ * @returns {string} `sha256:<64 hex>`
+ * @throws when the directory is absent, is not a git checkout, or cannot answer about HEAD; the message
+ *   names the directory
+ */
+export function headTreeHash(dir, options = {}) {
+  const excludePaths = Array.isArray(options?.excludePaths) ? options.excludePaths : [];
+  const prefix = typeof options?.name === "string" && options.name !== "" ? `${options.name}: ` : "";
+  const why = "so the content of its tree cannot be identified";
+
+  if (!existsSync(dir) || !statSync(dir).isDirectory()) throw new Error(`${prefix}${dir} does not exist, ${why}`);
+  if (!existsSync(path.join(dir, ".git"))) throw new Error(`${prefix}${dir} is not a git checkout, ${why}`);
+
+  let listing;
+  try {
+    listing = execFileSync("git", ["-C", dir, "ls-tree", "-r", "--full-tree", "-z", "HEAD", "--", "."], {
+      stdio: ["ignore", "pipe", "pipe"],
+      maxBuffer: 256 * 1024 * 1024,
+    });
+  } catch (error) {
+    const because = String(error?.stderr ?? error?.message ?? error).toString().split("\n")[0];
+    throw new Error(`${prefix}the HEAD of ${dir} cannot be read (${because}), ${why}`);
+  }
+
+  const entries = listing.toString("utf8").split("\u0000").filter((one) => one !== "");
+  // An entry is `<mode> SP <type> SP <object> TAB <path>`; the path is NOT used for anything but the
+  // exclusion test, and the entry itself is hashed exactly as git printed it.
+  const kept = excludePaths.length === 0 ? entries : entries.filter((entry) => !isExcluded(entry.slice(entry.indexOf("\t") + 1), excludePaths));
+  return `sha256:${createHash("sha256").update(kept.join("\u0000")).digest("hex")}`;
+}
+
+/**
  * The digest of a CLEAN untracked set: the sha256 of EMPTY bytes, in the same shape as
  * {@link CLEAN_DIFF_HASH}.
  *
@@ -376,6 +437,11 @@ function unidentifiable(name, dir) {
  * `untracked` is the COUNT, kept beside `untrackedDigest` for a human reader; the digest is what
  * binds WHICH untracked bytes are here (see {@link untrackedDigestOf}).
  *
+ * `headTreeHash` is the CONTENT of HEAD ({@link headTreeHash}): the field a caller compares when a moved
+ * COMMIT must not be mistaken for moved bytes. It is on every identity and it is compared for one of
+ * them — see `scripts/certify.mjs`'s `COMPONENT_COMPARED_FIELDS` and `PAIR_COMPARED_FIELDS` — because
+ * a component's head is stable while the pair's head moves whenever this tool publishes a record.
+ *
  * `excludePaths` leaves named directories out of the identity — untracked listing, tracked diff and
  * the changed paths alike. It exists for one caller and one reason: the PAIR repository holds
  * `evidence/`, which THIS TOOLBOX writes into, so counting those bytes would let writing record #2
@@ -384,8 +450,8 @@ function unidentifiable(name, dir) {
  * @param {string} name the component's name, as the manifest declares it
  * @param {string} dir the directory to identify — a checkout this module must never write to
  * @param {{excludePaths?: string[]}} [options] repository-relative directories to leave out
- * @returns {{name: string, path: string, head: string, branch: string, gitRef: string, dirty: boolean,
- *   changed: number, changedPaths: string[], diffHash: string, untracked: number,
+ * @returns {{name: string, path: string, head: string, headTreeHash: string, branch: string, gitRef: string,
+ *   dirty: boolean, changed: number, changedPaths: string[], diffHash: string, untracked: number,
  *   untrackedDigest: string}}
  * @throws when the tree cannot be identified at all, or when an untracked path cannot be represented;
  *   the message names the component and the path
@@ -414,6 +480,7 @@ export function treeIdentity(name, dir, options = {}) {
     name,
     path: relative(dir),
     head: gitText(dir, ["rev-parse", "HEAD"]),
+    headTreeHash: headTreeHash(dir, { excludePaths, name }),
     branch: gitRef === "HEAD" ? "detached" : gitRef,
     gitRef,
     dirty: changedPaths.length > 0,
