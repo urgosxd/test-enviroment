@@ -55,6 +55,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { RETIRED_TAGS, serviceKeyOf, tagOfImage } from "./image-tag.mjs";
 import { loadManifest, pairView } from "./pair.mjs";
 import { profile } from "./run-profile.mjs";
 
@@ -70,10 +71,11 @@ const DEFAULT_CLONE_ROOT = path.join(ROOT, "runs");
 /** The two modes. Anything else is refused by name rather than mapped onto a safe default. */
 export const MODES = ["working-tree", "clone"];
 
-/** Images are tagged per mode, so a clone-mode run cannot reuse an image built from a working tree. */
-function imageSuffix(mode, token) {
-  return mode === "clone" ? `clone-${token}` : "local";
-}
+// THE IMAGE TAG IS NOT COMPUTED HERE, deliberately. It is the tree's identity, derived from the stamp
+// `scripts/image-freshness.mjs` computes, and `scripts/image-tag.mjs` owns its one grammar: this
+// module in the other direction already imports from here, so anything else would be a cycle and —
+// worse — a SECOND computation of one fact, which is the defect the tag removed. What this module
+// does with a tag is READ it and REFUSE it: see {@link verifyModel}.
 
 // ---------------------------------------------------------------------------------------
 // Resolution: the mode, the run identity, and the directory each component builds from
@@ -155,7 +157,6 @@ export function resolve(manifest = loadManifest()) {
     runRoot,
     dirs,
     manifest,
-    imageSuffix: imageSuffix(repoMode, run.RUN_TOKEN),
   };
 }
 
@@ -166,7 +167,6 @@ function exportsOf(resolved) {
     REPO_MANIFEST: resolved.manifest.path,
     REPO_CLONE_ROOT: resolved.cloneRoot,
     REPO_RUN_ROOT: resolved.runRoot,
-    REPO_IMAGE_SUFFIX: resolved.imageSuffix,
   };
   for (const [name, component] of Object.entries(resolved.manifest.components)) {
     const key = name.toUpperCase().replace(/-/g, "_");
@@ -569,7 +569,6 @@ export function provenanceReport(resolved) {
   );
   lines.push(`run: ${resolved.runId}`);
   lines.push(`manifest: ${relative(resolved.manifest.path)}`);
-  if (resolved.mode === "clone") lines.push(`image tag: :${resolved.imageSuffix} (clone-mode images are tagged apart from working-tree images)`);
   lines.push("");
 
   const components = {};
@@ -634,7 +633,6 @@ export function provenanceReport(resolved) {
     modeSource: resolved.modeSource,
     runId: resolved.runId,
     manifest: relative(resolved.manifest.path),
-    ...(resolved.mode === "clone" ? { imageSuffix: resolved.imageSuffix } : {}),
     failures,
     components,
     text: lines.join("\n"),
@@ -724,7 +722,7 @@ export function materialize(resolved, log = (line) => console.log(line)) {
 }
 
 // ---------------------------------------------------------------------------------------
-// The rendered compose model must BUILD from those trees
+// The rendered compose model must BUILD from those trees, and TAG what it built with them
 // ---------------------------------------------------------------------------------------
 
 function isInside(parent, child) {
@@ -733,18 +731,75 @@ function isInside(parent, child) {
 }
 
 /**
- * Check that the RENDERED model builds from the resolved components.
+ * The PER-SERVICE tags the RENDER EXPORTED, read from the environment `scripts/stamps.sh` already
+ * evaluated: `STAMP_SERVICE_<SERVICE>_TAG`, keyed by `serviceKeyOf(service)`.
+ *
+ * WHY PER SERVICE, and why this is the whole rule. A flat set of exported tags accepts a SWAPPED
+ * pair entry: put the backend's tag on the `web` image and the tag is still "one this render
+ * exported". `certify` compares the images' LABELS, which a swapped interpolation does not touch, so
+ * nothing downstream would notice that the frontend's bytes named the backend's identity. Binding
+ * each service to its OWN tag is what makes that impossible: `web` must equal the tag the frontend's
+ * build was given, not merely a tag somebody stamped.
+ *
+ * WHY THE DEFAULT READS THE ENVIRONMENT. This module has no shell and must not grow a second stamp
+ * computation: `scripts/image-freshness.mjs` owns the stamp and its tags, and `scripts/compose.sh`
+ * evals that file's exports before every render — so they are already in the environment this check
+ * runs in, and they are the very strings the includes interpolated. Reading them is reading the
+ * render's own answer; recomputing them here would be the second computation of one fact that this
+ * whole change removes. A caller that holds the mapping can pass it instead ({@link verifyModel}'s
+ * third argument), which is what makes the rule testable without a shell.
+ *
+ * An EMPTY map is not a pass: a check that accepts everything when it has nothing to compare against
+ * is the silence this module exists to remove, so `verifyModel` refuses rather than waving through.
+ *
+ * @param {Record<string, string|undefined>} [environment] where to read them from (a probe's own map)
+ * @returns {Map<string, string>} normalized service key -> the tag that service's build exported
+ */
+export function exportedServiceTags(environment = process.env) {
+  const tags = new Map();
+  for (const [key, value] of Object.entries(environment)) {
+    const match = /^STAMP_SERVICE_([A-Z0-9_]+)_TAG$/.exec(key);
+    if (match === null) continue;
+    const tag = String(value ?? "").trim();
+    if (tag !== "") tags.set(match[1], tag);
+  }
+  return tags;
+}
+
+/** Normalize an injected service→tag map (a `Map` or a plain object) to `Map<key, tag>`. */
+function serviceTagMap(expected) {
+  const entries = expected instanceof Map ? [...expected.entries()] : Object.entries(expected ?? {});
+  return new Map(entries.map(([service, tag]) => [serviceKeyOf(service), String(tag ?? "").trim()]));
+}
+
+/**
+ * Check that the RENDERED model builds from the resolved components, and that each build carries its
+ * OWN tree identity as the image's tag.
  *
  * This is the mechanical half of "the report says what was tested": a build context that still
  * points at the upstream checkout while `REPO_MODE=clone` would produce a green whose images came
- * from other code, and a shared image tag would reuse an image built from it. Both are refusals
- * that name the service.
+ * from other code — and an image whose tag is not THAT SERVICE's tree identity (`:local`, `:latest`,
+ * a tag nothing exported, or ANOTHER component's tag) would let one build stand in for another. Both
+ * are refusals that name the service.
+ *
+ * WHICH SERVICES CARRY A TAG is decided by the MODEL, not by a list: every service that DECLARES a
+ * build must name an image whose tag EQUALS its own `STAMP_SERVICE_<SERVICE>_TAG` — including the
+ * pair's provider stub, which is not a manifest component but IS an image this environment builds. A
+ * service with no build is out of scope: its image comes from a registry.
+ *
+ * THE FLAT MEMBERSHIP RULE IS GONE, deliberately. "The tag is one this render exported" is weaker
+ * than "the tag is THIS service's exported tag", and keeping the weaker one beside the stronger one
+ * would only lengthen every refusal sentence to say the same thing twice; equality with the
+ * service's own tag subsumes it.
  *
  * @param {object} model - `docker compose config --format json`.
  * @param {object} resolved - the view from `resolve()`.
- * @returns {string[]} one problem per mismatched service; empty means the model builds the trees.
+ * @param {Map<string,string>|Record<string,string>} [expectedTags] - service -> the tag its build
+ *   exported (default: the environment the render set)
+ * @returns {string[]} one problem per mismatched service; empty means the model builds and tags the
+ *   trees.
  */
-export function verifyModel(model, resolved) {
+export function verifyModel(model, resolved, expectedTags = exportedServiceTags()) {
   const problems = [];
   const view = pairView(resolved.manifest);
   // WHICH SERVICES THIS TREE BUILDS is declared, not typed here: a component with `packages` is a
@@ -782,11 +837,49 @@ export function verifyModel(model, resolved) {
     }
   }
 
-  for (const service of [...Object.keys(expected)]) {
-    const image = model?.services?.[service]?.image;
-    if (image === undefined) continue;
-    if (!String(image).endsWith(`:${resolved.imageSuffix}`)) {
-      problems.push(`${service}: image is ${image}, expected the ${resolved.mode} tag :${resolved.imageSuffix} — a shared tag can reuse an image built from other code`);
+  // THE TAG (S1): an image's tag is the tree identity of the bytes it was built from, and nothing
+  // else — so it must EQUAL the tag the service's own build exported, and the two tags that stand for
+  // "whatever was here before" are refused by name. The mode is a LABEL, not a tag: identical bytes
+  // reuse one image whatever built them.
+  const expectedTagsByService = serviceTagMap(expectedTags);
+  if (expectedTagsByService.size === 0) {
+    problems.push(
+      "image tag: this command was given no exported service tag to compare against (STAMP_SERVICE_<SERVICE>_TAG), so no image's tag can be proved to name the bytes it was built from — run it through ./bin/testenv, which evaluates scripts/stamps.sh before composing",
+    );
+  }
+  for (const [service, definition] of Object.entries(model?.services ?? {})) {
+    if (definition === null || typeof definition !== "object" || Array.isArray(definition)) continue;
+    if (definition.build === undefined) continue;
+    const key = `STAMP_SERVICE_${serviceKeyOf(service)}_TAG`;
+    if (!expectedTagsByService.has(serviceKeyOf(service))) {
+      problems.push(
+        `${service}: it declares a build and no ${key} was exported for it, so nothing says which bytes that image may name — run this through ./bin/testenv, which evaluates scripts/stamps.sh before composing`,
+      );
+      continue;
+    }
+    const image = definition.image;
+    if (image === undefined) {
+      problems.push(
+        `${service}: it declares a build and names no image, so Compose renders ':latest' under a name nobody exported — spell this component's tag (${key})`,
+      );
+      continue;
+    }
+    const tag = tagOfImage(image);
+    if (tag === undefined) {
+      problems.push(`${service}: image is ${image}, whose reference carries no tag — Compose renders that as ':latest', and this service's own tag is ${key}`);
+      continue;
+    }
+    if (RETIRED_TAGS.includes(tag)) {
+      problems.push(
+        `${service}: image is ${image}, whose tag '${tag}' is not a tree identity — this environment retired it, so an image may only carry the tag of the bytes it was built from (this service's own tag is ${key})`,
+      );
+      continue;
+    }
+    const want = expectedTagsByService.get(serviceKeyOf(service));
+    if (tag !== want) {
+      problems.push(
+        `${service}: image is ${image}, whose tag '${tag}' is not this service's own tree identity '${want}' (${key}) — a swapped tag names one component's bytes with another component's identity`,
+      );
     }
   }
 

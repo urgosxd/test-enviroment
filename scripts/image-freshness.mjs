@@ -11,6 +11,14 @@
  * `export STAMP_*='…'` lines, which `scripts/stamps.sh` evals into the caller's shell and the pair's
  * compose includes interpolate with no fallback.
  *
+ * ## The TAG, beside the labels, from the same stamp
+ *
+ * The same block also exports `STAMP_<COMPONENT>_TAG`: the tree's identity as a docker tag, which
+ * the pair's `image:` lines spell. It is `scripts/image-tag.mjs`'s `tagOf` applied ONCE to the stamp
+ * this file already computed for that component, so the image's own name and the labels on the image
+ * cannot disagree about which bytes they describe — one computation, two renderings, which is what
+ * `:local` (one tag for every build, so every build overwrote the last) was not.
+ *
  * ## Why it is not a gate any more
  *
  * It used to compare those stamps with the images on the host and rebuild what was stale — a gate
@@ -42,6 +50,7 @@ import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { serviceKeyOf, tagOf } from "./image-tag.mjs";
 import { resolvePairPath, withoutInheritedGitContext } from "./pack.mjs";
 import { pairView } from "./pair.mjs";
 import { gitText, resolve, trackedDiffHash } from "./repositories.mjs";
@@ -83,9 +92,9 @@ const NOT_A_REPOSITORY = [
     // The stub is this repository's OWN code and is NEVER cloned: `REPO_MODE` selects the
     // repositories UNDER TEST, and the stub is not one of them. So its mode is always
     // `working-tree`, even inside a clone run — otherwise switching between the default lane and
-    // a clone run would flip this image's label and make the OTHER run look stale, while both
-    // were built from the same bytes (measured: that is exactly what the first version did, and
-    // the tag `testenv/provider-stub:local` is shared by every run of this environment).
+    // a clone run would flip this image's label while both were built from the same bytes
+    // (measured: that is exactly what the first version did). Its TAG is not affected either way:
+    // the mode is a LABEL, and the tag is the tree identity (`scripts/image-tag.mjs`).
     mode: "working-tree",
   },
 ];
@@ -94,8 +103,13 @@ const NOT_A_REPOSITORY = [
  * The component table: the manifest's components first (in the order the manifest declares them),
  * then the two images that are not repositories under test. One image per component, and the
  * services come from the declaration, so a swap renames a service in ONE file.
+ *
+ * EXPORTED because it is the TABLE every exported tag is a row of: a test asserts that each row —
+ * the provider stub included, which is the row a swap could most easily drop — gets a
+ * `STAMP_<COMPONENT>_TAG`. `tree()` is called by `stampOf` alone, so reading the table needs no
+ * descriptor and no checkout.
  */
-function componentsTable(resolved) {
+export function stampTable(resolved) {
   const view = pairView(resolved.manifest);
   const declared = view.components.map((component) => ({
     component: component.name,
@@ -213,20 +227,37 @@ export function stampOf(definition, resolved) {
 /** Every current stamp, by component name. */
 export function stampsOf(resolved) {
   const stamps = {};
-  for (const definition of componentsTable(resolved)) stamps[definition.component] = stampOf(definition, resolved);
+  for (const definition of stampTable(resolved)) stamps[definition.component] = stampOf(definition, resolved);
   return stamps;
 }
 
-/** The `export K='V'` lines `scripts/stamps.sh` evals, so the compose render can label images. */
-function asExport(stamps) {
+/**
+ * The `export K='V'` lines `scripts/stamps.sh` evals, so the compose render can tag AND label images.
+ *
+ * TWO KINDS OF TAG VARIABLE, ONE COMPUTATION. `STAMP_<COMPONENT>_TAG` is the component's tree
+ * identity, and the pair's `image:` lines spell it; `STAMP_SERVICE_<SERVICE>_TAG` is the SAME value
+ * under the name of each service that row builds, and it is what `verifyModel` compares a rendered
+ * image's tag against. Both come from the ONE `tagOf(stamp)` result computed here, so no second
+ * derivation exists: a swap of two components' tags in a compose file is then VISIBLE, because the
+ * image would carry one service's variable value under another service's name.
+ *
+ * `table` is the stamp table (`stampTable`), which is the ONE place that maps a component to its
+ * services; without it only the component keys are emitted, and a caller that wants the per-service
+ * keys must say which services each component builds rather than have them guessed here.
+ */
+export function asExport(stamps, table = []) {
+  const servicesOf = new Map(table.map((definition) => [definition.component, definition.services ?? []]));
   const values = {};
   for (const [component, stamp] of Object.entries(stamps)) {
     const prefix = `STAMP_${prefixOf(component)}`;
+    const tag = tagOf(stamp);
     values[`${prefix}_COMPONENT`] = component;
+    values[`${prefix}_TAG`] = tag;
     values[`${prefix}_HEAD`] = stamp.head;
     values[`${prefix}_DIFF`] = stamp.diff;
     values[`${prefix}_MODE`] = stamp.mode;
     values[`${prefix}_ROOT`] = stamp.root;
+    for (const service of servicesOf.get(component) ?? []) values[`STAMP_SERVICE_${serviceKeyOf(service)}_TAG`] = tag;
   }
   return Object.entries(values)
     .map(([key, value]) => `export ${key}='${String(value).replace(/'/g, `'\\''`)}'`)
@@ -243,7 +274,10 @@ function main(argv) {
     console.error(`image-freshness: '${command}' is not an argument this command takes — it derives the stamps the compose render labels its images with, and that is all it does (got '${command}')`);
     return 2;
   }
-  console.log(asExport(stampsOf(resolve())));
+  // ONE `resolve()`, and the table read from it: the stamps and the component→service mapping must
+  // describe the same view, so they are derived from the same call.
+  const resolved = resolve();
+  console.log(asExport(stampsOf(resolved), stampTable(resolved)));
   return 0;
 }
 

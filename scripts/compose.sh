@@ -71,10 +71,16 @@ eval "${pair_paths}"
 . "${COMPOSE_ROOT}/scripts/repos.sh" || exit 1
 
 # WHICH BUILD of that code is inside each image: every image this environment builds carries the
-# stamp of the tree it was built from (`scripts/image-freshness.mjs`), and `make up` compares that
-# stamp with the tree it is about to start FROM before starting anything — an image built before
-# the tree changed is a false green about the INPUT. The includes interpolate these values with no
-# fallback, so a compose command outside this script cannot render rather than build unstamped.
+# stamp of the tree it was built from (`scripts/image-freshness.mjs`), and that stamp's IDENTITY is
+# the image's TAG (`STAMP_<COMPONENT>_TAG`, `<head12>-<diff16>`), so an image's name says which bytes
+# are inside it and two different builds cannot overwrite each other.
+#
+# NOTHING COMPARES THE STAMP WITH THE TREE BEFORE STARTING ANYTHING any more: that gate is gone
+# (`scripts/image-freshness.mjs` says why in its header), and `up` passes `--build` on every start so
+# Docker's own cache decides what is rebuilt. The stamp is what makes the running container's
+# provenance READABLE — a label on the image and the tag on its name — not what keeps it honest.
+# The includes interpolate these values with no fallback, so a compose command outside this script
+# cannot render rather than build an unstamped image.
 # shellcheck source=scripts/stamps.sh
 . "${COMPOSE_ROOT}/scripts/stamps.sh" || exit 1
 
