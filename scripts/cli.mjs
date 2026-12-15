@@ -89,16 +89,17 @@ export const COMMANDS = Object.freeze([
     name: "up",
     target: "up",
     flags: ["run-id"],
-    summary: "Bring the stack up: build what is stale, start it, wait on Docker's health, seed the Stack",
+    summary: "Bring the stack up: build what is stale, start it, recreate a container whose image moved, wait on Docker's health, seed the Stack",
     guarantees: [
       "the boot lane starts in dependency order — `db-llmwiki`, `provider-stub`, `migrate-llmwiki`, `llmwiki`, then the frontend's `postgres-agentdoc`, `server` and `web` — and each service is waited on separately, on Docker's own health status",
-      "the images are built FROM the current trees on every `up` (`docker compose up --build`), so the process that starts is the code in the checkout and not a stale layer: there is no freshness gate to read, the build IS the freshness",
+      "the images are built FROM the current trees on every `up` (`docker compose up --build`), and the process that STARTS is the code in the checkout: a rebuilt image does NOT by itself replace a running container, so after each building group is started and BEFORE its readiness is waited on, `scripts/recreate-stale.mjs` RECREATES every container of that group whose running image id differs from the id the rendered compose model resolves (`llmwiki`, `server`, `web`), prints one line per service, and FAILS naming both ids when a recreated container still answers the old one",
+      "the services that build nothing (`db-llmwiki`, `postgres-agentdoc`) are never recreated by that guard — their image does not move with the tree — and the provider stub keeps its own unconditional recreation for a different reason",
       "the Stack row is provisioned and its id is written to the run's artifact directory (`stack-id.txt`), because a fresh volume answers `GET /stacks` with nothing and the frontend then refuses an ingest",
       "the provider stub's mode lives in a mounted FILE and the container is RECREATED on every `up`, so a previous run's mode cannot survive into this one",
     ],
     doesNot: [
       "it does not assert that the stack WORKS: `up` proves the containers are healthy and the Stack exists, and `./bin/testenv scenario` is what proves the two products agree",
-      "it does not remove anything, and two runs with different `--run-id` values share no container, network, port, database or volume",
+      "it does not remove a volume, an image or an artifact, and two runs with different `--run-id` values share no container, network, port, database or volume — the stale-container guard REPLACES one container whose image id moved, which is compose's own remove-and-create of that container and of nothing else",
     ],
   },
   {

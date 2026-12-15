@@ -22,10 +22,13 @@
 #   ./scripts/compose.sh …        (= docker compose -p <RUN_PROJECT> -f <the pair's compose file>)
 #   ./scripts/image-door.sh …     (= docker image list / inspect / rm — its subcommands are list, id, remove)
 #
-# READINESS IS A THIRD KIND, and it is read through `scripts/wait-healthy.sh`, whose only docker call
-# is a container health inspect (`docker inspect` on a CONTAINER): it composes nothing and touches no
-# image, so neither door is its door, and it is not a way around either one — no other docker command
-# in this repository reads a container.
+# READINESS AND IMAGE IDENTITY ARE A THIRD KIND, and they are the only container reads in this
+# repository: `scripts/wait-healthy.sh` reads a container's HEALTH (`docker inspect` on
+# `.State.Health`) before a service is trusted as up, and `scripts/recreate-stale.mjs` reads a
+# container's IMAGE ID (`docker inspect --format '{{.Image}}'`) to prove that the container which runs
+# is the container built from the image the render resolves. Both compose nothing and touch no image,
+# so neither door is their door, and neither is a way around one — no other docker command in this
+# repository reads a container.
 #
 # COMPOSE ACTS go through `scripts/compose.sh`, which derives the run's identity
 # (`scripts/run-profile.sh`) and resolves what is built (`scripts/repos.sh`, from the pair's
@@ -95,10 +98,16 @@ PROVIDER_MODE_FILE := $(RUN_WORKDIR)/provider-mode
 # the schema runner connects, the schema must be replayed before the listener touches `wiki.*`, and
 # the frontend half comes up last because its server calls the backend over `INGEST_API_BASE_URL`.
 #
-# `--build` on every start is what makes "the process that runs is the code in the checkout" true
-# without a freshness gate to read: Docker's own cache decides what is rebuilt, and a tree that moved
-# cannot start an old layer. The provider stub is RECREATED on every `up` because its mode and budget
-# live in a mounted file the process reads ONCE at startup.
+# `--build` on every start builds from the current trees, and Docker's own cache decides what is
+# rebuilt; but a rebuilt image does NOT by itself replace a running container — `docker compose up`
+# leaves one alone when only its image moved. So "the process that runs is the code in the checkout" is
+# made true by `scripts/recreate-stale.mjs`: after a group is built and started, and BEFORE
+# `scripts/wait-healthy.sh` waits on it, every service of that group whose running image id differs
+# from the id the rendered model resolves is RECREATED, and a service already on the resolved id is
+# left untouched. Readiness is therefore measured on the container that now runs the new bytes, and a
+# container that still answers an old id after its recreation is a FAILURE naming both ids, never a
+# green. The provider stub is RECREATED on every `up` because its mode and budget live in a mounted
+# file the process reads ONCE at startup.
 #
 # The Stack row is provisioned HERE because `AKS_STACK_ID` names the Stack a request falls back to
 # and does NOT create one: a fresh volume answers `GET /stacks` with `[]`, and the frontend then
@@ -113,8 +122,15 @@ up: repos
 	COMPOSE='$(COMPOSE)' ./scripts/wait-healthy.sh provider-stub $(HEALTH_TIMEOUT)
 	$(COMPOSE) up --build migrate-llmwiki
 	$(COMPOSE) up -d --build llmwiki
+	@# THE STALE-PROCESS GUARD, and this position is the point of it: `--build` rebuilt the image, and
+	@# compose does NOT replace a running container when only its image moved, so the container must be
+	@# recreated BEFORE readiness is waited on — otherwise `wait-healthy` measures the old process and
+	@# `certify` reads fresh stamps off an image nobody is running. `server web` is the frontend's build
+	@# half; `postgres-agentdoc` builds nothing, so no container of it can be stale against this tree.
+	node scripts/recreate-stale.mjs llmwiki
 	COMPOSE='$(COMPOSE)' ./scripts/wait-healthy.sh llmwiki $(HEALTH_TIMEOUT)
 	$(COMPOSE) up -d --build $(FRONTEND_SERVICES)
+	node scripts/recreate-stale.mjs server web
 	COMPOSE='$(COMPOSE)' ./scripts/wait-healthy.sh postgres-agentdoc $(HEALTH_TIMEOUT)
 	COMPOSE='$(COMPOSE)' ./scripts/wait-healthy.sh server $(HEALTH_TIMEOUT)
 	COMPOSE='$(COMPOSE)' ./scripts/wait-healthy.sh web $(HEALTH_TIMEOUT)

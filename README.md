@@ -74,9 +74,13 @@ RUN_ID=r1 ./bin/testenv down
    `scripts/repositories.mjs`);
 2. writes the provider stub's mode file (`workdir/<run>/provider-mode`, mode `stub`);
 3. starts the boot lane in dependency order — `db-llmwiki`, `provider-stub`, `migrate-llmwiki`,
-   `llmwiki`, then the frontend's `postgres-agentdoc`, `server`, `web` — with `--build`, so the
-   process that runs is the code in the checkout, and waits on **Docker's own health status** for
-   each one, never on a sleep;
+   `llmwiki`, then the frontend's `postgres-agentdoc`, `server`, `web` — with `--build`, and then, for
+   the `llmwiki` service and the frontend's `server` and `web`, recreates every container whose running
+   image id is not the id the rendered compose model resolves (`scripts/recreate-stale.mjs`, before
+   readiness is waited on): a rebuilt image does not by itself replace a running container, so that
+   recreation is what makes the process that runs the code in the checkout, and a container that still
+   answers an old image id after it is a failure naming both ids, never a green. It waits on
+   **Docker's own health status** for each one, never on a sleep;
 4. provisions the Stack row and writes its id to `artifacts/<run>/stack-id.txt`.
 
 The provider stub's container is recreated on every `up`: its mode lives in a mounted file that the
