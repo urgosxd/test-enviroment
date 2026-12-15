@@ -203,12 +203,16 @@ certify:
 #
 # A READ AND NOTHING ELSE: it WRITES nothing anywhere — not the record, not a log, not a marker — and it
 # runs no compose act, no build and no network act. It does READ, and for a LOCAL-ONLY record one of
-# those reads asks the IMAGE DOOR (`scripts/image-door.sh id <image>`) whether each image the record
-# names is still on this host: uncommitted bytes cannot be rebuilt by anyone, ever, so a record naming
-# an absent image would verify nothing. A PUBLISHABLE record asks the daemon NOTHING — its two commit
-# SHAs let anyone rebuild those bytes. The seven checks and their order live in `scripts/citation.mjs`,
-# which says what each one refuses; this recipe is only the door, and it is the door because
-# `./bin/testenv` is the one entry point a human types.
+# those reads asks the IMAGE DOOR (`scripts/image-door.sh list <repository>`, ONE call per DISTINCT
+# repository) whether the image that record names is still on this host. The requirement is the TAG plus
+# its STAMP, never the docker image id: the tag must be listed by the host, and the `testenv.stamp.*`
+# labels on that image must equal the identity the record carries. So a DIFFERENT id under the same tag
+# with the same stamp is the same bytes rebuilt and is citable, while a tag wearing a stamp that is not
+# ours is the WORSE of the two failures and refuses. Uncommitted bytes cannot be rebuilt by anyone,
+# ever, so a record whose tag is gone verifies nothing. A PUBLISHABLE record asks the daemon NOTHING —
+# its two commit SHAs let anyone rebuild those bytes. The seven checks and their order live in
+# `scripts/citation.mjs`, which says what each one refuses; this recipe is only the door, and it is the
+# door because `./bin/testenv` is the one entry point a human types.
 #
 # The inputs are ALREADY ON THE ENVIRONMENT: `./bin/testenv citation --certificate <path>` validates
 # `--certificate`, `--sha256` and `--local-only` before a child process exists and exports

@@ -86,9 +86,12 @@
  *      this file, because the pair owns those names and the model is the one source. A pulled image
  *      (`pgvector/…`, `postgres:…`) declares no build, so it is never a candidate.
  *   2. WHICH IMAGES ARE NAMED is read from EVERY record under `evidence/` — every feature, never only
- *      this one. A record NAMES an image by EVERY name it carries: its `images[].id` AND its
- *      `images[].image` when both are there (a record that carries both protects both, so an image
- *      re-tagged onto that ref is still protected), and whichever one it carries when it carries one.
+ *      this one. A record NAMES an image by its `images[].image`: the rendered `repository:tag`, which is
+ *      a record's image requirement, because the TAG plus its STAMP is what makes an image the bytes a
+ *      record asserts. The `images[].id` is INFORMATIONAL and is not a name: under the tag rule a
+ *      rebuild of identical bytes gives them a NEW id, so protecting by id would delete the very image
+ *      a live record cites. Only a record that carries NO ref at all is read by its id, and that
+ *      fallback can PROTECT an image and never condemn one.
  *   3. THE PRUNE IS ALL-OR-NOTHING: if ANY record cannot be read (invalid JSON, `images` that is not an
  *      array) or the directory cannot be listed, it removes NOTHING — not even the images it could
  *      have proven safe — and prints ONE line naming the record. A record nobody can read might name
@@ -176,7 +179,13 @@ export const LOCAL_ONLY_REASON = "it describes bytes nobody else can reproduce, 
 /** The reason a committed record is publishable, in the same shape as the one above. */
 export const PUBLISHABLE_REASON = "both component trees are clean at the recorded HEADs, so two commit SHAs name these exact bytes";
 
-/** The record format's id. A reader that does not know it is reading a format it was never promised. */
+/**
+ * The record format's id. A reader that does not know it is reading a format it was never promised.
+ *
+ * THE ID STAYS `v3` THROUGH THE CHANGE THAT MADE THE IMAGE ID INFORMATIONAL: no check depends on that
+ * field any more, so a v3 record written before it was renamed still reads correctly — its `images[].id`
+ * is simply never consulted.
+ */
 export const SCHEMA = "testenv/certificate/v3";
 
 /**
@@ -290,6 +299,15 @@ export const NOT_COVERED = Object.freeze([
     // and the products' own suites were not among them.
     id: "three-trees",
     text: "this certificate describes THREE trees — backend, frontend and pair — and says nothing about what the products' own suites would have said",
+  },
+  {
+    // THE FIELD THAT IS RECORDED AND NEVER READ. A record's image requirement is the TAG plus its STAMP,
+    // and Docker mints a new id whenever it rebuilds, so two images built from identical bytes under one
+    // tag are ONE identity — which is why the id is recorded for a human debugging a run and compared by
+    // nothing. What the record therefore cannot tell a reader is anything about the PHYSICAL image their
+    // own daemon holds: this id names the bytes that were HERE, on the day this ran.
+    id: "image-id",
+    text: "the docker image id is INFORMATIONAL — nothing in this repository compares it: two images built from identical bytes under one tag are ONE identity, and a DIFFERENT id is expected whenever Docker rebuilds, so a record is satisfied by the TAG carrying the recorded STAMP and never by the id — what is NOT covered is anything about which physical image a reader's daemon holds",
   },
 ]);
 
@@ -471,7 +489,8 @@ function hasUntrackedBytes(identity) {
  * about a subject that is not in the certificate.
  *
  * @param {object[]} identities the resolved identities (the declared components)
- * @param {{component: string, image?: string, id?: string, head?: string, diff?: string}[]} entries
+ * @param {{component: string, image?: string, idInformational?: string, head?: string, diff?: string}[]} entries
+ *   the stamps the door's `list` answered; `idInformational` is recorded and compared by nothing
  * @returns {string[]} one refusal sentence per problem; empty means every image is proven
  */
 export function compareStamps(identities, entries) {
@@ -643,7 +662,9 @@ function recordText(record) {
   lines.push("images (the label each built image carries, compared with that identity in the same phase):");
   if (record.images.length === 0) lines.push("  (none verified yet)");
   for (const image of record.images) {
-    lines.push(`  ${image.component}  ${image.image ?? "(unnamed)"}  id=${image.id ?? "(unknown)"}  head=${image.head ?? "unknown"}  diff=${image.diff ?? "unknown"}`);
+    lines.push(
+      `  ${image.component}  ${image.image ?? "(unnamed)"}  idInformational=${image.idInformational ?? "(unknown)"} (INFORMATIONAL: nothing compares it)  head=${image.head ?? "unknown"}  diff=${image.diff ?? "unknown"}`,
+    );
   }
   lines.push("");
   if (record.scenario === null) {
@@ -803,8 +824,14 @@ function composeModel() {
   }
 }
 
-/** The repository of an image reference: the ref without its tag, never a guess about a port. */
-function repositoryOfImage(image) {
+/**
+ * The repository of an image reference: the ref without its tag, never a guess about a port.
+ *
+ * EXPORTED because it is the one derivation of "which repository a ref belongs to", and `citation`
+ * needs the same answer to ask the image door about a record's repository: a second implementation
+ * would be a second rule for one string.
+ */
+export function repositoryOfImage(image) {
   const text = String(image ?? "").trim();
   if (text === "") return "";
   const tag = tagOfImage(text);
@@ -915,7 +942,9 @@ function removeOneImage(id) {
  * @param {object} model the rendered compose model
  * @param {(repositories: string[]) => ({ok: true, images: object[]}|{ok: false, reason: string})} listImages
  *   the door's `list`, injectable so the reader is provable without Docker
- * @returns {{component: string, image: string, id: string, head: string, diff: string}[]}
+ * @returns {{component: string, image: string, idInformational: string, head: string, diff: string}[]}
+ *   the id is recorded as `idInformational` and is compared by NOTHING: a record's image requirement is
+ *   the TAG plus its STAMP, and a rebuild of identical bytes gives them a new id
  * @throws {Refusal} exit 1 when the door cannot list this pair's images: a door that did not answer is
  *   not a set of unlabelled images, and saying the latter would blame the images for a failure of the
  *   question
@@ -939,7 +968,7 @@ export function stampsFromImages(model, listImages) {
     entries.push({
       component,
       image,
-      id: found.id,
+      idInformational: found.id,
       head: found.labels[STAMP_LABEL.head] ?? "unknown",
       diff: found.labels[STAMP_LABEL.diff] ?? "unknown",
     });
@@ -954,12 +983,16 @@ export function stampsFromImages(model, listImages) {
 /**
  * EVERY image the pair's records NAME, read from every record under `evidence/` — every feature.
  *
- * A record NAMES an image by EVERY name it carries: its `images[].id` (the exact bytes) AND its
- * `images[].image` (the ref, which is also an identity now that the tag is the tree) — both when the
- * record carries both, and whichever one it carries when it carries only one. The two are read
- * INDEPENDENTLY on purpose: a record written by this program carries both, and a reader that fell
- * back from the id to the ref (`else if`) would leave the ref unprotected, so an image re-tagged onto
- * that same ref could be removed on the strength of a record that names it by both of its names.
+ * THE TAG IS THE NAMING AUTHORITY: a record names an image by `images[].image`, the rendered
+ * `repository:tag`, because a record's image requirement IS the tag plus its stamp. The `images[].id` is
+ * NOT a name — `certify` records it as `idInformational` — and under the tag rule a REBUILD of identical
+ * bytes gives those bytes a NEW id, so a prune that protected by id would delete the very image a live
+ * record cites the moment Docker rebuilt it: the decision undone by its own relaxation.
+ *
+ * AN OLDER RECORD THAT CARRIES ONLY AN ID is still read, as a FALLBACK THAT CAN ONLY PROTECT. When an
+ * entry carries a ref, its id is not read at all; when it carries none, the id joins `protectedIds`, and
+ * the prune consults that set to KEEP an image and never to choose one for removal. An id therefore
+ * cannot condemn anything, and it cannot shadow a ref either.
  *
  * THREE STATES ARE `ok: false` AND THEY ARE ALL THE SAME ANSWER, because the caller may not prune:
  * the directory cannot be listed (including the case where it does not exist — a directory nobody could
@@ -972,7 +1005,9 @@ export function stampsFromImages(model, listImages) {
  *
  * @param {string} directory the pair's `evidence/` directory
  * @param {string} [label] how that directory is spelled in a sentence (`evidence`)
- * @returns {{ok: true, names: Set<string>, records: number}|{ok: false, reason: string}}
+ * @returns {{ok: true, names: Set<string>, protectedIds: Set<string>, records: number}|{ok: false, reason: string}}
+ *   `names` are the TAG refs (what may keep an image), `protectedIds` are ids read from a record that
+ *   carries no ref (they can keep an image, never choose one)
  */
 export function recordNamesUnder(directory, label = "evidence") {
   let listed;
@@ -983,6 +1018,7 @@ export function recordNamesUnder(directory, label = "evidence") {
   }
 
   const names = new Set();
+  const protectedIds = new Set();
   let records = 0;
   for (const entry of listed) {
     if (entry.isDirectory() !== true) continue;
@@ -999,14 +1035,18 @@ export function recordNamesUnder(directory, label = "evidence") {
     records += 1;
     for (const image of record.images) {
       if (image === null || typeof image !== "object") continue;
-      // BOTH NAMES, INDEPENDENTLY. `else if` here would make the id shadow the ref, and the page
-      // promises that "an image any record names" is never removed — a record this program wrote
-      // carries BOTH, so the narrower reader was strictly weaker than the sentence it implements.
-      if (typeof image.id === "string" && image.id !== "") names.add(image.id);
-      if (typeof image.image === "string" && image.image !== "") names.add(image.image);
+      // THE REF IS THE NAME, and `continue` is the rule: a record that carries a tag is read by its tag
+      // and by nothing else, so a stale id beside it cannot protect bytes nobody's tag names.
+      const ref = typeof image.image === "string" ? image.image.trim() : "";
+      if (ref !== "") {
+        names.add(ref);
+        continue;
+      }
+      const id = typeof image.id === "string" ? image.id.trim() : "";
+      if (id !== "") protectedIds.add(id);
     }
   }
-  return { ok: true, names, records };
+  return { ok: true, names, protectedIds, records };
 }
 
 /**
@@ -1017,8 +1057,9 @@ export function recordNamesUnder(directory, label = "evidence") {
  * not first prove safe. Every reason not to prune is a line that names it:
  *
  *   * a record that cannot be read, or a directory that cannot be listed, stops the WHOLE prune;
- *   * an image a record names is kept, whatever its tag says — a retired tag is still a record's
- *     evidence and the ids in it are the only names of bytes nobody else can rebuild;
+ *   * an image a record names BY TAG is kept, whatever its id says — the tag is a record's image
+ *     requirement, and a rebuild of identical bytes gives them a new id, so protecting by id would
+ *     delete the image a live record cites;
  *   * an image OUTSIDE the pair's built repositories is never a candidate, so a database image and every
  *     other pulled image is out of reach by construction;
  *   * the images THIS run verified are exempt, because the record that names them is written after this
@@ -1036,28 +1077,32 @@ export function pruneUnnamedImages({ model, entries, readers }) {
 
   const named = readers.names();
   if (named.ok !== true) return nothing(named.reason);
+  // THE FALLBACK IS PROTECT-ONLY: an id read from a record that carries no ref can KEEP an image, and it
+  // is never consulted to choose one — so no image becomes a candidate because of an id either.
+  const protectedIds = named.protectedIds ?? new Set();
 
   const listed = readers.list(builtRepositories(model));
   if (listed.ok !== true) return nothing(listed.reason);
 
-  // WHAT THIS RUN JUST VERIFIED, by id AND by ref: the record names the ids, and the refs are the same
-  // images, so a door that answered a ref with another id (a rebuild between two phases) still cannot
-  // delete the image the record is about to describe.
+  // WHAT THIS RUN JUST VERIFIED, by id AND by ref: the record about to be written names the REFS, and the
+  // ids are the same images' own names, so a door that answered a ref with another id (a rebuild between
+  // two phases) still cannot delete the image the record is about to describe.
   const exempt = new Set();
   for (const entry of entries) {
-    if (typeof entry.id === "string" && entry.id !== "") exempt.add(entry.id);
+    if (typeof entry.idInformational === "string" && entry.idInformational !== "") exempt.add(entry.idInformational);
     if (typeof entry.image === "string" && entry.image !== "") exempt.add(entry.image);
   }
 
   // A CANDIDATE MUST CARRY AN ID: the door's `list` always answers one, and an entry that lost it is not
   // something this program may hand to `remove` — the deletion is by id, and a missing id would be a
-  // refusal from the door at best and a guess at worst.
+  // refusal from the door at best and a guess at worst. WHAT KEEPS AN IMAGE IS ITS REF, and only a record
+  // that carries no ref at all can keep one by id.
   const candidates = listed.images.filter(
     (one) =>
       typeof one.id === "string" &&
       one.id !== "" &&
-      named.names.has(one.id) !== true &&
       named.names.has(one.image) !== true &&
+      protectedIds.has(one.id) !== true &&
       exempt.has(one.id) !== true &&
       exempt.has(one.image) !== true,
   );
@@ -1165,7 +1210,7 @@ function stampsPhase({ argv, context, out, err }) {
   lines.push(`certify: stamps — ${entries.length} labelled image(s) and ${identities.length} declared component(s)`);
   for (const identity of identities) {
     const image = entries.find((entry) => entry.component === identity.name);
-    lines.push(`  ${identity.name}  ${image.image}  id=${image.id ?? "(unknown)"}  head=${image.head}  diff=${image.diff}`);
+    lines.push(`  ${identity.name}  ${image.image}  idInformational=${image.idInformational ?? "(unknown)"}  head=${image.head}  diff=${image.diff}`);
   }
   for (const name of ignored) lines.push(`  ignored: ${name} (not a component this manifest declares)`);
   lines.push("certify: every declared component's image carries the stamp of the bytes this phase resolved");

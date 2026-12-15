@@ -101,7 +101,7 @@ function stampsFor(identities) {
   return identities.map((identity) => ({
     component: identity.name,
     image: `testenv/${identity.name}:${tagOf({ head: identity.head, diff: identity.diffHash, untracked: identity.untrackedDigest })}`,
-    id: `sha256:${identity.name}-image`,
+    idInformational: `sha256:${identity.name}-image`,
     head: identity.head,
     diff: identity.diffHash,
   }));
@@ -1383,7 +1383,7 @@ const RUN_STAMPS = () =>
   RUN_IMAGES().map((one) => ({
     component: one.labels["testenv.stamp.component"],
     image: one.image,
-    id: one.id,
+    idInformational: one.id,
     head: one.labels["testenv.stamp.head"],
     diff: one.labels["testenv.stamp.diff"],
   }));
@@ -1559,10 +1559,12 @@ test("S2/D5b(e): the images THIS run just verified are EXEMPT, because the recor
   assert.deepEqual(door.asked, [OWN_REPOSITORIES], "they WERE candidates: the door was asked about their repositories");
   assert.deepEqual(door.removed, [], "and the run's own images are the ones it may not remove");
   assert.match(run.out, /certify: retained every image/, "the run that removes nothing because everything is spoken for says so");
-  // The exemption is the record's own subject: the ids the prune spared ARE the ids the record names.
+  // The exemption is the record's own subject: the images the prune spared ARE the images the record
+  // names — and the value it records about each one is INFORMATIONAL, so the case compares the field the
+  // record actually carries.
   assert.deepEqual(
-    recordAt(pair, "two-agents").images.map((image) => image.id),
-    RUN_STAMPS().map((image) => image.id),
+    recordAt(pair, "two-agents").images.map((image) => image.idInformational),
+    RUN_STAMPS().map((image) => image.idInformational),
   );
 });
 
@@ -1603,7 +1605,7 @@ test("S2/D5b: the pair's repositories come from the RENDERED MODEL, and the stam
   });
   assert.deepEqual(asked, [OWN_REPOSITORIES]);
   assert.deepEqual(
-    entries.map((entry) => [entry.component, entry.image, entry.id]),
+    entries.map((entry) => [entry.component, entry.image, entry.idInformational]),
     [
       ["backend", `testenv/llmwiki:${OWN_TAG_BACKEND}`, imageId("d")],
       ["backend", `testenv/llmwiki:${OWN_TAG_BACKEND}`, imageId("d")],
@@ -1663,4 +1665,152 @@ test("S2/D5b: an entry the door lists WITHOUT an id is never handed to remove", 
   assert.equal(run.code, 0, run.err);
   assert.deepEqual(door.removed, [], "an entry with no id is never handed to remove");
   assert.match(run.out, /certify: retained every image/, "and the run says it retained everything rather than staying silent");
+});
+
+// ---------------------------------------------------------------------------------------
+// S2/T2 — the record's image id is INFORMATIONAL, and the prune NAMES an image by its TAG
+//
+// The decision is one sentence: "A record's image requirement is the TAG plus its STAMP, never the
+// docker image id." Two consequences live in the record and in the prune, and the prune one is the one
+// that would silently undo the decision: protecting by id would delete the very image a live record
+// cites the moment Docker rebuilt it.
+// ---------------------------------------------------------------------------------------
+
+test("S2/T2(g): the record's images carry `idInformational` and NO `id` — the schema says what the value is", (t) => {
+  const pair = scratchPair(t);
+  const recorded = call(["record", "--scenario-exit", "0"], io(pair, CLEAN(), { env: { CERTIFY_FEATURE: "two-agents" } }));
+  assert.equal(recorded.code, 0, recorded.err);
+
+  const record = recordAt(pair, "two-agents");
+  assert.equal(record.images.length, CLEAN().length, "one entry per component, as the stamps resolved them");
+  for (const image of record.images) {
+    assert.equal("id" in image, false, `the field that used to name the bytes is GONE: ${JSON.stringify(image)}`);
+    assert.match(image.idInformational, /^sha256:.+$/, "and the image's own id is still recorded, under the name that says what it is");
+  }
+
+  // AND THE PAGE BESIDE IT SAYS THE SAME: the value is printed with its label, so a human reading the
+  // certificate.txt is told what the id is for before they are told what it is.
+  const page = readFileSync(path.join(pair, "evidence", "two-agents", "certificate.txt"), "utf8");
+  assert.match(page, /idInformational=/, "the page prints it under the same name");
+  assert.match(page, /INFORMATIONAL: nothing compares it/, "and says no check reads it");
+});
+
+test("S2/T2(h): `notCovered` carries `image-id` exactly once, after every existing id in its own order, and says a rebuilt id is one identity", (t) => {
+  // THE IDS ARE THE CONTRACT, so the order is asserted as a whole: a reader who names `component-suites`
+  // must still mean the same sentence, and the new entry must not displace any of them.
+  assert.deepEqual(
+    NOT_COVERED.map((entry) => entry.id),
+    ["component-suites", "contracts", "browser-flow", "real-vendor", "untracked-contents", "three-trees", "image-id"],
+    "every existing id keeps its place, and the new one is appended",
+  );
+  const entry = NOT_COVERED.filter((item) => item.id === "image-id");
+  assert.equal(entry.length, 1, "said once, not twice");
+  assert.match(entry[0].text, /INFORMATIONAL/, "the entry labels the id for what it is");
+  assert.match(entry[0].text, /nothing in this repository compares it/i, "and says no check reads it");
+  assert.match(entry[0].text, /rebuild/i, "the reason a new id is EXPECTED is in the sentence");
+  assert.match(entry[0].text, /one identity/i, "including the fact that two builds of one tag are one identity");
+  assert.match(entry[0].text, /daemon holds/, "and what is NOT covered: which physical image a reader's daemon has");
+
+  // READ FROM THE RECORD A HUMAN GETS, not only from the module: both renderings carry it.
+  const pair = scratchPair(t);
+  const recorded = call(["record", "--scenario-exit", "0"], io(pair, CLEAN(), { env: { CERTIFY_FEATURE: "two-agents" } }));
+  assert.equal(recorded.code, 0, recorded.err);
+  const record = recordAt(pair, "two-agents");
+  assert.equal(record.notCovered.filter((item) => item.id === "image-id").length, 1, "the record carries it exactly once");
+  assert.equal(readFileSync(path.join(pair, "evidence", "two-agents", "certificate.txt"), "utf8").includes("image-id"), true);
+});
+
+test("S2/T2(i): the PRUNE names an image by its TAG — two records naming one tag with different ids keep the image under it", (t) => {
+  // THE CASE THAT WOULD SILENTLY UNDO THE DECISION: an image under a live record's tag, whose id is not
+  // any id a record carries, because Docker rebuilt identical bytes. A prune that protected by ID would
+  // delete exactly the image the record cites.
+  const older = doorImage("testenv/llmwiki", OWN_TAG_BACKEND, imageId("1"));
+  const newer = doorImage("testenv/llmwiki", OWN_TAG_BACKEND, imageId("2"));
+  const rebuilt = doorImage("testenv/llmwiki", OWN_TAG_BACKEND, imageId("3"));
+  const stale = doorImage("testenv/llmwiki", OWN_STALE_TAG, imageId("4"));
+  const { pair, door, run } = pruneRun(t, {
+    images: [rebuilt, stale],
+    records: {
+      "an-older-feature": recordNaming([{ component: "backend", image: older.image, id: older.id }]),
+      "a-newer-feature": recordNaming([{ component: "backend", image: newer.image, id: newer.id }]),
+    },
+  });
+
+  assert.equal(run.code, 0, run.err);
+  // THE FIXTURE IS THE DECISION'S OWN STATE: one tag, three different ids, and none of them shared.
+  assert.equal(older.image, newer.image, "both records name the SAME tag, which is what an image requirement is");
+  assert.equal(rebuilt.image, older.image);
+  assert.notEqual(older.id, newer.id, "the two records carry different ids");
+  assert.notEqual(rebuilt.id, older.id, "and the image under that tag carries a third one: Docker rebuilt it");
+  assert.notEqual(rebuilt.id, newer.id);
+  // THE HALF THAT MUST BE EXCLUDED, on the same run and in the same repository: a tag no record names is
+  // still a candidate, so the survival above is the TAG's doing and not a prune that stopped working.
+  assert.deepEqual(door.removed, [stale.id], "only the image under the tag no record names was removed");
+  assert.equal(run.out.includes(rebuilt.id), false, "the image a record cites by tag is not printed as removed");
+
+  // AND THE INVERSE, which is the other half of the same rule: an id a record carries is NOT a name, so
+  // it does not protect other bytes that happen to wear that id. A record that carries a tag is read by
+  // its tag and by nothing else — that is what "the TAG is the naming authority" means.
+  const tagged = doorImage("testenv/llmwiki", OWN_TAG_BACKEND, imageId("5"));
+  const retagged = doorImage("testenv/llmwiki", OWN_STALE_TAG, imageId("6"));
+  const inverse = pruneRun(t, {
+    images: [tagged, retagged],
+    records: { "an-older-feature": recordNaming([{ component: "backend", image: tagged.image, id: retagged.id }]) },
+  });
+  assert.equal(inverse.run.code, 0, inverse.run.err);
+  assert.notEqual(tagged.id, retagged.id, "the fixture is real: two images, and the record carries the second one's id");
+  assert.deepEqual(inverse.door.removed, [retagged.id], "the id in the record does not protect bytes under another tag");
+
+  // AND AN OLDER RECORD THAT CARRIES ONLY AN ID still protects the image it names: the fallback is read,
+  // so a record written before the tag rule is not endangered by it.
+  const onlyId = doorImage("testenv/llmwiki", OWN_STALE_TAG, imageId("7"));
+  const legacy = pruneRun(t, {
+    images: [onlyId],
+    records: { "an-older-feature": recordNaming([{ component: "backend", id: onlyId.id }]) },
+  });
+  assert.equal(legacy.run.code, 0, legacy.run.err);
+  assert.deepEqual(legacy.door.removed, [], "a record that carries only an id still protects the image that id names");
+  assert.match(legacy.run.out, /certify: retained every image/);
+});
+
+test("S2/T2(l): `recordNamesUnder` reads `idInformational` for NOTHING — the tag names, and the protected set stays EMPTY", (t) => {
+  // THE FIELD THE RECORD NOW CARRIES MUST NOT BECOME A NAME BY ACCIDENT. A record written after the
+  // rename carries the tag AND `idInformational`; a reader that read THAT field into its protected set
+  // would make a value nothing compares into a reason to keep an image — and, worse, would let a record
+  // edited to drop its refs protect bytes no tag names. So the reader is asked directly: one entry
+  // carrying a tag, one ref-less entry carrying only `idInformational`.
+  const pair = scratchPair(t);
+  const tagged = doorImage("testenv/llmwiki", OWN_TAG_BACKEND, imageId("a"));
+  writeRecord(
+    pair,
+    "a-record",
+    recordNaming([
+      { component: "backend", image: tagged.image, idInformational: imageId("b") },
+      { component: "frontend", idInformational: imageId("c") },
+    ]),
+  );
+
+  const reader = recordNamesUnder(path.join(pair, "evidence"));
+  assert.equal(reader.ok, true, JSON.stringify(reader));
+  assert.equal(reader.records, 1);
+  assert.deepEqual([...reader.names], [tagged.image], "the names set is the TAG alone");
+  assert.deepEqual([...reader.protectedIds], [], "an entry carrying `idInformational` and no ref protects NOTHING: the field is never read");
+
+  // AND NO REMOVAL CAN DEPEND ON IT. On a real prune, the image whose id IS the value the record carries
+  // under `idInformational` is still a candidate, while the tag the same record names survives — so the
+  // field protects nothing end to end and not merely in the reader's return value.
+  const underTheField = doorImage("testenv/llmwiki", OWN_STALE_TAG, imageId("d"));
+  const underTheTag = doorImage("testenv/llmwiki", OWN_TAG_BACKEND, imageId("e"));
+  const pruned = pruneRun(t, {
+    images: [underTheField, underTheTag],
+    records: {
+      "a-record": recordNaming([
+        { component: "backend", image: underTheTag.image },
+        { component: "frontend", idInformational: underTheField.id },
+      ]),
+    },
+  });
+  assert.equal(pruned.run.code, 0, pruned.run.err);
+  assert.deepEqual(pruned.door.removed, [underTheField.id], "the id under `idInformational` protects nothing; the tag does");
+  assert.equal(pruned.run.out.includes(underTheTag.id), false, "and the image the tag names is never printed as removed");
 });

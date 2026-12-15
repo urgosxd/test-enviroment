@@ -37,19 +37,26 @@
  *      is the human's to make, this program never adds the flag, and the record that it was made is
  *      the tool's. That split is the whole point — a gate that adds the flag for you has agreed with
  *      you, and this one never agrees.
- *   6. the images a LOCAL-ONLY record NAMES must still be on this host, asked one at a time through the
- *      ONE image door (`scripts/image-door.sh id <image>`) by the `sha256:` id the record carries, and a
- *      missing one is a refusal naming that id IN FULL. Uncommitted bytes cannot be rebuilt by anyone,
- *      ever, so a record naming an absent image verifies nothing. A LOCAL-ONLY record that names no
- *      image at all — no `images` array, an empty one, or entries carrying no id — is REFUSED for the
- *      same reason rather than passed as having nothing to check. And an id that is not a `sha256:`
- *      digest AT ALL is REFUSED too, as MALFORMED rather than as absent: such a value cannot be handed
- *      to the door (a null byte makes the call itself throw), so it is validated BEFORE the door is
- *      reached, printed with its unprintable bytes ESCAPED, and refused as a finding about the record —
- *      never raised as an exception that would leave the reader with no refusal and no verdict. A
- *      PUBLISHABLE record is not asked about at all: its claim is the two commit SHAs, and those bytes
- *      still exist wherever the images have gone, so the daemon is asked NOTHING for it and the PASS
- *      line says so.
+ *   6. every image a LOCAL-ONLY record NAMES must still be on this host BY TAG, carrying the STAMP the
+ *      record asserts. The record's image requirement is the TAG plus its STAMP and NEVER the docker
+ *      image id: the tag is asked of the ONE image door (`scripts/image-door.sh list <repository>`, one
+ *      call per DISTINCT repository), the labels the tagged image carries
+ *      (`testenv.stamp.component`/`head`/`diff`) must equal the record's own component identity, and the
+ *      tag must be the one that identity DERIVES. A tag the host does not list REFUSES naming the tag
+ *      and the repository; a tag whose stamp disagrees REFUSES naming both stamps — someone re-tagged
+ *      bytes that are not ours, which is the worse of the two failures. A DIFFERENT id under the
+ *      record's own tag with the record's stamp is CITABLE: that is a REBUILD of identical bytes, which
+ *      is one identity, and it is the whole point of the rule — so the docker image id is NEVER read
+ *      here, neither from the record nor from the door. Uncommitted bytes cannot be rebuilt by anyone,
+ *      ever, so a record naming an absent tag verifies nothing. A LOCAL-ONLY record that names no image
+ *      at all — no `images` array, an empty one, or entries carrying no image ref — is REFUSED for the
+ *      same reason rather than passed as having nothing to check, and a ref with NO TAG is REFUSED too,
+ *      because a record that names an image without a tag cannot be checked by tag. A ref that cannot be
+ *      handed to the door AT ALL (a control byte makes the call itself throw) is REFUSED as MALFORMED,
+ *      printed with its unprintable bytes ESCAPED, as a finding about the record — never raised as an
+ *      exception that would leave the reader with no refusal and no verdict. A PUBLISHABLE record is not
+ *      asked about at all: its claim is the two commit SHAs, and those bytes still exist wherever the
+ *      images have gone, so the daemon is asked NOTHING for it and the PASS line says so.
  *   7. the recorded identities must still be the identities here: the PAIR's identity is compared in
  *      BOTH modes, and both components' identities are compared as well when the record is
  *      LOCAL-ONLY, and any difference is a refusal naming the tree, the recorded value and the
@@ -57,12 +64,12 @@
  *
  * ## Why check 6 is 6, and the tree comparison is 7
  *
- * THE POSITION IS PART OF THE PROOF. The existence of the bytes a LOCAL-ONLY record names is a
- * STRONGER and EARLIER finding than a comparison of trees: a record whose image is gone verifies
- * nothing at all, whatever its trees say — so it is asked before them, and a record that fails both is
- * refused for the absence. Renumbering the tree check was a declared contract change, not a tidy-up:
- * every PASS/REFUSED number that moves is pinned by `scripts/citation.test.mjs`, nothing was loosened
- * to make it fit, and the page and the `Makefile`'s citation comment moved in the same edit.
+ * THE POSITION IS PART OF THE PROOF. The existence of the image a LOCAL-ONLY record names — its tag, with
+ * its stamp — is a STRONGER and EARLIER finding than a comparison of trees: a record whose tag is gone
+ * verifies nothing at all, whatever its trees say — so it is asked before them, and a record that fails
+ * both is refused for the absence. Renumbering the tree check was a declared contract change, not a
+ * tidy-up: every PASS/REFUSED number that moves is pinned by `scripts/citation.test.mjs`, nothing was
+ * loosened to make it fit, and the page and the `Makefile`'s citation comment moved in the same edit.
  *
  * ## Why check 7 compares the PAIR in both modes, and the components only for LOCAL-ONLY
  *
@@ -99,9 +106,9 @@
  *
  * Not the record, not a log, not a marker: citing a record is a READ. The one act that is not a read of
  * a FILE is check 6's question to the image door, and that too only INSPECTS an image —
- * `scripts/image-door.sh id <image>` runs no compose act, no build, no network act and no removal. Every
- * case in `scripts/citation.test.mjs` asserts the record's bytes AND the pair directory's file list are
- * unchanged afterwards, so this promise is measured rather than stated.
+ * `scripts/image-door.sh list <repository>` runs no compose act, no build, no network act and no removal.
+ * Every case in `scripts/citation.test.mjs` asserts the record's bytes AND the pair directory's file list
+ * are unchanged afterwards, so this promise is measured rather than stated.
  *
  * ## Inputs
  *
@@ -143,7 +150,8 @@ import { fileURLToPath } from "node:url";
 // copy of the string here would be a second promise about one format, and the two would drift on the
 // day the format moved. The reason a LOCAL-ONLY record exists is imported for the same reason — the
 // refusal must name the record's OWN sentence, and this constant is where that sentence lives.
-import { COMPONENT_COMPARED_FIELDS, LOCAL_ONLY_REASON, MODE_WORKING_TREE, PAIR_COMPARED_FIELDS, SCHEMA, pairIdentityNow } from "./certify.mjs";
+import { COMPONENT_COMPARED_FIELDS, LOCAL_ONLY_REASON, MODE_WORKING_TREE, PAIR_COMPARED_FIELDS, SCHEMA, STAMP_LABEL, pairIdentityNow, repositoryOfImage } from "./certify.mjs";
+import { tagOf, tagOfImage } from "./image-tag.mjs";
 import { withoutInheritedGitContext } from "./pack.mjs";
 import { gitText, resolve, treeIdentity } from "./repositories.mjs";
 
@@ -271,92 +279,123 @@ export function machineryOf(commit, { dir = ROOT } = {}) {
 }
 
 // ---------------------------------------------------------------------------------------
-// Check 6 — the bytes a LOCAL-ONLY record names must still be on this host
+// Check 6 — every image a LOCAL-ONLY record NAMES must be here BY TAG, carrying its STAMP
 // ---------------------------------------------------------------------------------------
 
 /**
- * The SHAPE of a value that could be an image id: a `sha256:` digest, and nothing else.
+ * COULD THIS VALUE BE HANDED TO THE IMAGE DOOR AT ALL?
  *
  * It is validated BEFORE the door is called, because some values cannot be handed to a child process at
- * all: a null byte in an argument makes `spawnSync` itself throw (`The argument 'args[1]' must be a
+ * all: a control byte in an argument makes `spawnSync` itself throw (`The argument 'args[1]' must be a
  * string without null bytes`), and an exception escaping `main()` would leave the reader with NO refusal
- * line and NO verdict — a crash instead of a finding about the record. The shape is the digest a
- * `sha256:` id carries: bounded length, hex only after the prefix, so no control character, no
- * whitespace and no shell-ish byte can arrive. The prefix is optional because Docker resolves a bare
- * digest too, and a record that named one would still be a record worth checking.
+ * line and NO verdict — a crash instead of a finding about the record. A docker reference is printable
+ * ASCII with no spaces, so any other byte is a value this record carries that Docker could not resolve.
  */
-const IMAGE_ID_SHAPE = /^(?:sha256:)?[0-9a-f]{7,64}$/i;
+const IMAGE_REF_SHAPE = /^[!-~]{1,255}$/;
 
-/** Could this value be an image id at all? */
-export function isImageId(value) {
-  return typeof value === "string" && IMAGE_ID_SHAPE.test(value);
+/** Could this value be handed to the door as a reference at all? */
+export function isImageRef(value) {
+  return typeof value === "string" && IMAGE_REF_SHAPE.test(value);
 }
 
 /**
- * An id as a SENTENCE may print it: every unprintable byte is ESCAPED, never echoed raw.
+ * A value as a SENTENCE may print it: every unprintable byte is ESCAPED, never echoed raw.
  *
  * A refusal that printed a raw control byte would both be unreadable and let a corrupted record write
- * escape sequences to a terminal, so the id travels as its own printed form — `\u0000`, `\u001b` — and a
+ * escape sequences to a terminal, so the value travels as its own printed form — `\u0000`, `\u001b` — and a
  * reader can still see exactly which byte was wrong.
  */
-export function shownId(value) {
+export function shownText(value) {
   return String(value).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, (one) => `\\u${one.charCodeAt(0).toString(16).padStart(4, "0")}`);
 }
 
 /**
- * EVERY image identity a record NAMES, in the record's own order, each one ONCE.
+ * EVERY image a record NAMES, by REF — the `repository:tag` its `images[].image` carries, in the record's
+ * own order, each one ONCE.
  *
- * An image is named here by `images[].id` — the `sha256:` id of the BYTES — and by nothing else: a ref
- * is a name the same id may carry under another tag, and the record asserts the bytes. Two entries can
- * share one id (a component with two services and one `image:` line produces exactly that), so the list
- * is de-duplicated: asking twice about one image would report one absence twice.
+ * THE REF IS THE NAME and the id is not: a record's image requirement is the TAG plus its STAMP, so
+ * `images[].idInformational` is a value for a human debugging a run and nothing here reads it. Two
+ * entries can share one ref (a component with two services and one `image:` line produces exactly
+ * that), so the list is de-duplicated on the (component, ref) pair: asking twice about one image would
+ * report one absence twice.
  *
- * An entry carrying no id names no identity and contributes nothing — which is not a silent pass. A
- * record whose entries ALL lack an id has named NO image, and the caller refuses it exactly as it
- * refuses an empty array, because it is the same condition: nothing to look at.
+ * An entry carrying no ref names no image and contributes nothing — which is not a silent pass. A record
+ * whose entries ALL lack a ref has named NO image, and the caller refuses it exactly as it refuses an
+ * empty array, because it is the same condition: nothing to look at.
  *
  * @param {object} record the record's facts, as read from `certificate.json`
- * @returns {string[]} the ids, in order, without repeats
+ * @returns {{component: string, image: string}[]} the named refs, in order, without repeats
  */
-export function namedImageIds(record) {
+export function namedImages(record) {
   const list = Array.isArray(record?.images) ? record.images : [];
-  const ids = [];
+  const named = [];
   for (const entry of list) {
     if (entry === null || typeof entry !== "object") continue;
-    const id = typeof entry.id === "string" ? entry.id.trim() : "";
-    if (id !== "" && !ids.includes(id)) ids.push(id);
+    const image = typeof entry.image === "string" ? entry.image.trim() : "";
+    if (image === "") continue;
+    const component = typeof entry.component === "string" ? entry.component.trim() : "";
+    if (named.some((one) => one.image === image && one.component === component)) continue;
+    named.push({ component, image });
   }
-  return ids;
+  return named;
 }
 
 /**
- * IS THIS IMAGE STILL ON THIS HOST? Asked through the ONE image door — `scripts/image-door.sh id`.
+ * ONE DOOR FOR IMAGE ACTS (`scripts/image-door.sh`), run with these arguments — or the reason it could
+ * not be. Nothing throws here: the caller decides whether a failure is a refusal.
  *
- * The door is not an implementation detail here, it is the contract: exit 0 means the image is here; a
- * NON-ZERO exit means it is not, and the DOOR'S OWN SENTENCE says why (a container, a volume and a
- * network are refused by name, and a name that resolves to no object at all is refused as that). So the
- * sentence a refusal carries is the door's, and this file keeps no second vocabulary for images — and
- * no second `docker` path.
+ * The door's own sentence is passed through rather than re-worded, so what a refusal quotes is the
+ * sentence the door wrote about the thing it looked at, and this file keeps no second vocabulary for
+ * images — and no second `docker` path.
  *
- * It is asked by the full `sha256:` id and not by the tag, because a tag can be moved onto another
- * image: the record asserts THESE bytes, and Docker resolves a full id like any other reference.
- *
- * @param {string} id the `sha256:` id the record names — ALREADY validated by `isImageId`: a value the
- *   process cannot hand to a child is refused at check 6 before this is reached, never raised here
- * @param {{door?: string}} [options] the door's path, injectable so the reader is provable without Docker
- * @returns {{present: boolean, heard: string}} `heard` is the door's own answer, or its own sentence
+ * @param {string[]} args the door's own argument list (`["list", <repository>]` and nothing else here)
+ * @param {{door?: string}} [options] the door's path, injectable so the rule is provable without Docker
+ * @returns {{ok: true, stdout: string}|{ok: false, reason: string}}
  */
-export function imageOnHost(id, { door = path.join(ROOT, "scripts", "image-door.sh") } = {}) {
-  const result = spawnSync(door, ["id", id], { cwd: ROOT, encoding: "utf8", maxBuffer: 4 * 1024 * 1024 });
-  if (result.error !== undefined) {
-    return { present: false, heard: `the image door could not be run (${result.error.message})` };
+export function doorRun(args, { door = path.join(ROOT, "scripts", "image-door.sh") } = {}) {
+  const result = spawnSync(door, args, { cwd: ROOT, encoding: "utf8", maxBuffer: 4 * 1024 * 1024 });
+  if (result.error !== undefined) return { ok: false, reason: `the image door could not be run (${result.error.message})` };
+  if (result.status !== 0) {
+    const sentence = String(result.stderr ?? "")
+      .split("\n")
+      .filter((line) => line.trim() !== "")
+      .pop();
+    return { ok: false, reason: sentence ?? `the image door exited ${result.status}` };
   }
-  if (result.status === 0) return { present: true, heard: String(result.stdout ?? "").trim() };
-  const sentence = String(result.stderr ?? "")
-    .split("\n")
-    .filter((line) => line.trim() !== "")
-    .pop();
-  return { present: false, heard: sentence ?? `the image door exited ${result.status}` };
+  return { ok: true, stdout: String(result.stdout ?? "") };
+}
+
+/**
+ * THE IMAGES ONE REPOSITORY HOLDS, as the door's `list` prints them: `<ref>\t<id>\t<labels as JSON>`.
+ *
+ * ONE CALL PER REPOSITORY and never one per image: the door takes repositories, and a record naming two
+ * services of one component names ONE repository. A line that does not split into those three fields,
+ * or whose labels are not JSON, is DROPPED rather than guessed at — which is not a silent pass: the ref
+ * the record names is then not among the listed refs, and that is the absent-tag refusal.
+ *
+ * @param {string} repository the repository a record's ref belongs to
+ * @param {(args: string[]) => ({ok: true, stdout: string}|{ok: false, reason: string})} run the door
+ * @returns {{ok: true, images: object[]}|{ok: false, reason: string}}
+ */
+export function listingOf(repository, run) {
+  const listed = run(["list", repository]);
+  if (listed?.ok !== true) return { ok: false, reason: listed?.reason ?? "the image door did not answer" };
+
+  const images = [];
+  for (const line of String(listed.stdout ?? "").split("\n")) {
+    if (line === "") continue;
+    const fields = line.split("\t");
+    if (fields.length !== 3) continue;
+    const [image, id, labels] = fields;
+    let parsed;
+    try {
+      parsed = JSON.parse(labels);
+    } catch {
+      continue;
+    }
+    images.push({ repository: repositoryOfImage(image), image, id, labels: parsed === null || typeof parsed !== "object" ? null : parsed });
+  }
+  return { ok: true, images };
 }
 
 // ---------------------------------------------------------------------------------------
@@ -584,7 +623,7 @@ function loadRecord(named, readBytes) {
  *
  * @param {{certificate: string, sha256?: string, localOnly: boolean}} input
  * @param {{readBytes: Function, identities: Function, pairIdentity: Function, machinery: Function,
- *          imageOnHost: Function}} io
+ *          door: Function}} io
  * @param {string[]} [lines] the block being accumulated, OWNED BY THE CALLER so a refusal keeps the
  *   PASS lines of the checks that already ran: a refusal is a finding about how far the proof got, and
  *   a block that began at `REFUSED 5.` would hide that checks 1-4 passed
@@ -657,52 +696,116 @@ export function cite(input, io, lines = []) {
       : "the record is publishable, so no LOCAL-ONLY claim is needed or asked for",
   );
 
-  // 6 — the bytes a LOCAL-ONLY record NAMES must still be on this host, and a publishable record asks
-  //     NOTHING. The POSITION is part of the rule: the existence of the bytes the record names is a
-  //     stronger and earlier finding than a comparison of trees — a record whose image is gone verifies
-  //     nothing at all, whatever its trees say.
-  const namedIds = namedImageIds(record);
+  // 6 — every image a LOCAL-ONLY record names must be here BY TAG, carrying its STAMP, and a publishable
+  //     record asks NOTHING. The POSITION is part of the rule: the image a record names — its tag, with
+  //     its stamp — is a stronger and earlier finding than a comparison of trees, because a record whose
+  //     tag is gone verifies nothing at all, whatever its trees say.
+  const named = namedImages(record);
   if (!localOnly) {
     pass(
       6,
-      namedIds.length === 0
+      named.length === 0
         ? "the local daemon was NOT consulted and not one image was asked for: this record is publishable, so its claim is the two commit SHAs and anyone can rebuild those bytes from them — and it names no image at all, which is not a refusal here: the presence of a local image is not part of what a publishable record asserts"
-        : `the local daemon was NOT consulted and not one image was asked for: this record is publishable, so its claim is the two commit SHAs and anyone can rebuild those bytes from them, and the ${namedIds.length} image(s) it names are not part of what it asserts`,
+        : `the local daemon was NOT consulted and not one image was asked for: this record is publishable, so its claim is the two commit SHAs and anyone can rebuild those bytes from them, and the ${named.length} image(s) it names are not part of what it asserts`,
     );
   } else {
-    if (namedIds.length === 0) {
+    if (named.length === 0) {
       const state = !Array.isArray(record.images)
         ? "it carries no images array at all"
         : record.images.length === 0
           ? "its images array is empty"
-          : "no entry of its images array carries an id";
+          : "no entry of its images array names an image";
       throw refuse(
         6,
         `the record ${loaded.factsFile} is LOCAL-ONLY and names NO image — ${state}: a LOCAL-ONLY record is the one whose bytes nobody else can reproduce, so a record that names no image verifies nothing about them, and passing it as "nothing to check" would be the false green this check exists to prevent — re-certify it with the images that run built`,
       );
     }
-    const malformed = namedIds.filter((id) => !isImageId(id));
-    if (malformed.length > 0) {
+
+    // A VALUE THE PROCESS CANNOT HAND TO THE DOOR IS A FINDING ABOUT THE RECORD, refused before anything
+    // is spawned: an exception escaping here would leave the reader with no refusal and no verdict.
+    const unprintable = named.filter((one) => !isImageRef(one.image));
+    if (unprintable.length > 0) {
       throw refuse(
         6,
-        `this LOCAL-ONLY record carries ${malformed.length} value(s) in images[].id that are NOT valid image ids, so nothing could be asked about them: ${malformed.map(shownId).join(", ")} — a MALFORMED id is a different finding from an ABSENT image: an absent image is bytes this host no longer holds, while a malformed id is a value that cannot be looked up at all, because an image id is a sha256: digest and this is not one. Either way a record that cannot be asked about verifies nothing about bytes nobody else can reproduce, so it may not be cited until it is re-certified`,
+        `this LOCAL-ONLY record carries ${unprintable.length} value(s) in images[].image that are NOT a reference the image door could be asked about: ${unprintable.map((one) => shownText(one.image)).join(", ")} — a MALFORMED reference is a different finding from an ABSENT tag: an absent tag is bytes this host no longer holds, while a malformed reference cannot be looked up at all, because a docker reference is printable ASCII and this is not one. Either way a record that cannot be asked about verifies nothing about bytes nobody else can reproduce, so it may not be cited until it is re-certified`,
       );
     }
-    const absent = [];
-    for (const id of namedIds) {
-      const answer = io.imageOnHost(id);
-      if (answer?.present !== true) absent.push({ id, heard: answer?.heard });
-    }
-    if (absent.length > 0) {
-      const missing = absent.map((one) => `${one.id}${one.heard === undefined ? "" : ` (${one.heard})`}`).join("; ");
+
+    // A REF WITH NO TAG CANNOT BE CHECKED BY TAG, and the requirement IS the tag: compose turns an
+    // untagged reference into `latest`, which names no tree at all.
+    const untagged = named.filter((one) => tagOfImage(one.image) === undefined);
+    if (untagged.length > 0) {
       throw refuse(
         6,
-        `this LOCAL-ONLY record names ${absent.length} image(s) that are NOT on this host: ${missing} — uncommitted bytes cannot be rebuilt by anyone, ever, so a record naming an absent image verifies nothing: this record may not be cited until those images are back or it is re-certified. A publishable record is not checked this way, because its two commit SHAs let anyone rebuild those bytes`,
+        `this LOCAL-ONLY record names ${untagged.length} image(s) WITHOUT a tag — ${untagged.map((one) => `'${one.image}'`).join(", ")} — and a record that names an image without a tag cannot be checked by tag: an image requirement is the TAG plus its STAMP, and an untagged reference is the \`latest\` compose derives rather than a tree identity, so re-certify this record with the tagged reference the build rendered`,
       );
+    }
+
+    // ONE LISTING PER DISTINCT REPOSITORY, and never one per image: the door takes repositories, and two
+    // services of one component are one repository.
+    const repositories = [...new Set(named.map((one) => repositoryOfImage(one.image)))];
+    const listed = new Map();
+    for (const repository of repositories) {
+      const answer = listingOf(repository, io.door);
+      if (answer.ok !== true) {
+        throw refuse(
+          6,
+          `the images this LOCAL-ONLY record names cannot be listed, so nothing about their bytes was measured: the repository '${repository}' could not be listed through scripts/image-door.sh (${answer.reason}) — a door that did not answer is not a repository holding no image`,
+        );
+      }
+      for (const one of answer.images) listed.set(one.image, one);
+    }
+
+    const problems = [];
+    for (const one of named) {
+      const tag = tagOfImage(one.image);
+      const repository = repositoryOfImage(one.image);
+      const found = listed.get(one.image);
+      if (found === undefined) {
+        const here = [...listed.keys()].filter((ref) => repositoryOfImage(ref) === repository);
+        const holding = here.length === 0 ? "which lists no image of that repository at all" : `which lists ${here.map((ref) => `'${ref}'`).join(", ")}`;
+        problems.push(
+          `the TAG '${tag}' is not an image in the repository '${repository}' on this host, ${holding} — this LOCAL-ONLY record names ${one.image}, and uncommitted bytes cannot be rebuilt by anyone, ever, so a record whose tag is gone verifies nothing`,
+        );
+        continue;
+      }
+
+      const identity = (Array.isArray(record.components) ? record.components : []).find((component) => component?.name === one.component);
+      if (identity === undefined) {
+        problems.push(
+          `this LOCAL-ONLY record names ${one.image} for component '${one.component}', and it records no identity for that component — a stamp cannot be compared with nothing, so that image's bytes are not proven by this record`,
+        );
+        continue;
+      }
+
+      // THE STAMP THE IMAGE CARRIES against THE STAMP THE RECORD SAYS, and the TAG against the one the
+      // record's OWN identity derives. Both are the requirement, so both are compared — and the id the
+      // image answered is not read at all: a rebuild under one tag is one identity.
+      const labels = found.labels ?? {};
+      const carries = { component: labels[STAMP_LABEL.component], head: labels[STAMP_LABEL.head], diff: labels[STAMP_LABEL.diff] };
+      const says = { component: one.component, head: identity.head, diff: identity.diffHash };
+      const derived = tagOf({ head: says.head, diff: says.diff, untracked: identity.untrackedDigest });
+      const stampAgrees = carries.component === says.component && carries.head === says.head && carries.diff === says.diff;
+      if (stampAgrees === true && tag === derived) continue;
+
+      const stampPart =
+        stampAgrees === true
+          ? `its STAMP agrees (component ${says.component} head ${says.head} diff ${says.diff})`
+          : `the image carries the stamp component ${shown(carries.component)} head ${shown(carries.head)} diff ${shown(carries.diff)}, and the record says component ${says.component} head ${says.head} diff ${says.diff}`;
+      const tagPart =
+        tag === derived
+          ? `its tag '${tag}' is also the one the record's own identity derives`
+          : `its TAG is '${tag}' where the record's own identity derives '${derived}'`;
+      problems.push(
+        `this LOCAL-ONLY record names ${one.image}, and that image is not the bytes the record asserts: ${stampPart}; ${tagPart} — the requirement is the TAG plus its STAMP, so an image wearing a record's tag over bytes that are not ours is the worse failure of the two`,
+      );
+    }
+    if (problems.length > 0) {
+      throw refuse(6, `${problems.join("; ")} — this record may not be cited until that tag is back with its stamp, or until it is re-certified`);
     }
     pass(
       6,
-      `all ${namedIds.length} image(s) this LOCAL-ONLY record names are still on this host — asked one at a time through scripts/image-door.sh, by id: ${namedIds.join(", ")} — because uncommitted bytes cannot be rebuilt by anyone, ever, so a record naming an absent image would verify nothing`,
+      `all ${named.length} image(s) this LOCAL-ONLY record names are on this host BY TAG, and each tag's STAMP is the identity the record carries — asked through scripts/image-door.sh list, one call per DISTINCT repository (${repositories.join(", ")}) and never by image id: ${named.map((one) => one.image).join(", ")} — because uncommitted bytes cannot be rebuilt by anyone, ever, and the TAG with its STAMP is what a record's image requirement is`,
     );
   }
 
@@ -785,7 +888,7 @@ export function cite(input, io, lines = []) {
  *
  * @param {string[]} argv `[--certificate <path>] [--sha256 <hash>] [--local-only]`
  * @param {{out?: object, err?: object, env?: object, readBytes?: Function, identities?: Function,
- *          pairIdentity?: Function, machinery?: Function, imageOnHost?: Function}} [io] every reader
+ *          pairIdentity?: Function, machinery?: Function, door?: Function}} [io] every reader
  *   is injectable, which is what lets the unit cases prove the seven checks without the pair's product
  *   checkouts, a real history, a permission bit, or a Docker daemon
  * @returns {number} 0 CITABLE, 1 REFUSED, 2 misuse with nothing measured
@@ -798,10 +901,11 @@ export function main(argv, io = {}) {
     identities: io.identities ?? identitiesNow,
     pairIdentity: io.pairIdentity ?? pairIdentityNow,
     machinery: io.machinery ?? ((commit) => machineryOf(commit, { dir: ROOT })),
-    // THE DAEMON IS ASKED ONLY ABOUT A LOCAL-ONLY RECORD, and only through the image door. The default
-    // is the door itself so a human's run asks the real host; every unit case injects this, and case
-    // (c) asserts the count is 0 on the publishable path.
-    imageOnHost: io.imageOnHost ?? ((id) => imageOnHost(id)),
+    // THE DAEMON IS ASKED ONLY ABOUT A LOCAL-ONLY RECORD, and only through the image door — and never
+    // about an image id, because a record's requirement is the TAG plus its STAMP. The default is the
+    // door itself so a human's run asks the real host; every unit case injects it and records the
+    // argument lists, which is how "no case ever asks for an id" is printed evidence.
+    door: io.door ?? ((args) => doorRun(args)),
   };
 
   // THE BLOCK IS OWNED HERE and passed into `cite()`, not collected inside it: a refusal must keep the
