@@ -184,10 +184,14 @@ certify:
 
 # CITATION: may that record be cited TODAY, and if not, why not.
 #
-# A READ AND NOTHING ELSE: no docker, no compose, no build, no network, and no write anywhere — not the
-# record, not a log, not a marker. The six checks and their order live in `scripts/citation.mjs`, which
-# says what each one refuses; this recipe is only the door, and it is the door because `./bin/testenv`
-# is the one entry point a human types.
+# A READ AND NOTHING ELSE: it WRITES nothing anywhere — not the record, not a log, not a marker — and it
+# runs no compose act, no build and no network act. It does READ, and for a LOCAL-ONLY record one of
+# those reads asks the IMAGE DOOR (`scripts/image-door.sh id <image>`) whether each image the record
+# names is still on this host: uncommitted bytes cannot be rebuilt by anyone, ever, so a record naming
+# an absent image would verify nothing. A PUBLISHABLE record asks the daemon NOTHING — its two commit
+# SHAs let anyone rebuild those bytes. The seven checks and their order live in `scripts/citation.mjs`,
+# which says what each one refuses; this recipe is only the door, and it is the door because
+# `./bin/testenv` is the one entry point a human types.
 #
 # The inputs are ALREADY ON THE ENVIRONMENT: `./bin/testenv citation --certificate <path>` validates
 # `--certificate`, `--sha256` and `--local-only` before a child process exists and exports

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * @file scripts/citation.mjs
- * @description MAY THIS RECORD BE CITED TODAY: six checks, in order, one line each, and one verdict.
+ * @description MAY THIS RECORD BE CITED TODAY: seven checks, in order, one line each, and one verdict.
  *
  * ## The question, and why it is not the same question `certify` answers
  *
@@ -10,7 +10,7 @@
  * only while what it names still exists, so the question a reader actually has — can I quote this
  * today, in a report, about this code? — is a SECOND question, and this file is its only owner.
  *
- * Six checks, IN THIS ORDER, each printing a PASS or a REFUSED line that names its own subject, so the
+ * Seven checks, IN THIS ORDER, each printing a PASS or a REFUSED line that names its own subject, so the
  * whole block is readable evidence and the last line is the verdict alone:
  *
  *   1. the file exists, is readable, and is a record THIS repository can read — a JSON document whose
@@ -37,12 +37,34 @@
  *      is the human's to make, this program never adds the flag, and the record that it was made is
  *      the tool's. That split is the whole point — a gate that adds the flag for you has agreed with
  *      you, and this one never agrees.
- *   6. the recorded identities must still be the identities here: the PAIR's identity is compared in
+ *   6. the images a LOCAL-ONLY record NAMES must still be on this host, asked one at a time through the
+ *      ONE image door (`scripts/image-door.sh id <image>`) by the `sha256:` id the record carries, and a
+ *      missing one is a refusal naming that id IN FULL. Uncommitted bytes cannot be rebuilt by anyone,
+ *      ever, so a record naming an absent image verifies nothing. A LOCAL-ONLY record that names no
+ *      image at all — no `images` array, an empty one, or entries carrying no id — is REFUSED for the
+ *      same reason rather than passed as having nothing to check. And an id that is not a `sha256:`
+ *      digest AT ALL is REFUSED too, as MALFORMED rather than as absent: such a value cannot be handed
+ *      to the door (a null byte makes the call itself throw), so it is validated BEFORE the door is
+ *      reached, printed with its unprintable bytes ESCAPED, and refused as a finding about the record —
+ *      never raised as an exception that would leave the reader with no refusal and no verdict. A
+ *      PUBLISHABLE record is not asked about at all: its claim is the two commit SHAs, and those bytes
+ *      still exist wherever the images have gone, so the daemon is asked NOTHING for it and the PASS
+ *      line says so.
+ *   7. the recorded identities must still be the identities here: the PAIR's identity is compared in
  *      BOTH modes, and both components' identities are compared as well when the record is
  *      LOCAL-ONLY, and any difference is a refusal naming the tree, the recorded value and the
  *      current value.
  *
- * ## Why check 6 compares the PAIR in both modes, and the components only for LOCAL-ONLY
+ * ## Why check 6 is 6, and the tree comparison is 7
+ *
+ * THE POSITION IS PART OF THE PROOF. The existence of the bytes a LOCAL-ONLY record names is a
+ * STRONGER and EARLIER finding than a comparison of trees: a record whose image is gone verifies
+ * nothing at all, whatever its trees say — so it is asked before them, and a record that fails both is
+ * refused for the absence. Renumbering the tree check was a declared contract change, not a tidy-up:
+ * every PASS/REFUSED number that moves is pinned by `scripts/citation.test.mjs`, nothing was loosened
+ * to make it fit, and the page and the `Makefile`'s citation comment moved in the same edit.
+ *
+ * ## Why check 7 compares the PAIR in both modes, and the components only for LOCAL-ONLY
  *
  * A component's commits are immutable and still exist wherever the working trees have gone since, so
  * a publishable record of two commit SHAs is not invalidated by where those trees are now. The PAIR is
@@ -63,7 +85,7 @@
  * leaves a clean tree, an empty tracked diff and an empty untracked set, and which nothing else here
  * could see.
  *
- * ## Why check 6 compares the UNTRACKED DIGEST, and not just `head` and `diffHash`
+ * ## Why check 7 compares the UNTRACKED DIGEST, and not just `head` and `diffHash`
  *
  * This was the one field a reader would leave out, and leaving it out produces a false CITABLE. An
  * untracked file that the build reads moves NO tracked diff: `git diff HEAD` is byte-identical, so
@@ -75,8 +97,10 @@
  *
  * ## It never writes
  *
- * Not the record, not a log, not a marker: citing a record is a READ. Every case in
- * `scripts/citation.test.mjs` asserts the record's bytes AND the pair directory's file list are
+ * Not the record, not a log, not a marker: citing a record is a READ. The one act that is not a read of
+ * a FILE is check 6's question to the image door, and that too only INSPECTS an image —
+ * `scripts/image-door.sh id <image>` runs no compose act, no build, no network act and no removal. Every
+ * case in `scripts/citation.test.mjs` asserts the record's bytes AND the pair directory's file list are
  * unchanged afterwards, so this promise is measured rather than stated.
  *
  * ## Inputs
@@ -103,12 +127,13 @@
  *
  * ## Exit codes
  *
- *   0  CITABLE: every check passed, including check 6 for a LOCAL-ONLY record
- *   1  REFUSED: a MEASURED decision about the record — one of the six, named
+ *   0  CITABLE: every check passed, including check 6 for a LOCAL-ONLY record and check 7 in both modes
+ *   1  REFUSED: a MEASURED decision about the record — one of the seven, named
  *   2  THIS PROGRAM'S OWN MISUSE, and nothing was measured: an unknown argument, a flag without its
  *      value, `--certificate` absent when invoked directly
  */
 
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -246,7 +271,96 @@ export function machineryOf(commit, { dir = ROOT } = {}) {
 }
 
 // ---------------------------------------------------------------------------------------
-// Check 6 — the recorded tree identities must still be the trees
+// Check 6 — the bytes a LOCAL-ONLY record names must still be on this host
+// ---------------------------------------------------------------------------------------
+
+/**
+ * The SHAPE of a value that could be an image id: a `sha256:` digest, and nothing else.
+ *
+ * It is validated BEFORE the door is called, because some values cannot be handed to a child process at
+ * all: a null byte in an argument makes `spawnSync` itself throw (`The argument 'args[1]' must be a
+ * string without null bytes`), and an exception escaping `main()` would leave the reader with NO refusal
+ * line and NO verdict — a crash instead of a finding about the record. The shape is the digest a
+ * `sha256:` id carries: bounded length, hex only after the prefix, so no control character, no
+ * whitespace and no shell-ish byte can arrive. The prefix is optional because Docker resolves a bare
+ * digest too, and a record that named one would still be a record worth checking.
+ */
+const IMAGE_ID_SHAPE = /^(?:sha256:)?[0-9a-f]{7,64}$/i;
+
+/** Could this value be an image id at all? */
+export function isImageId(value) {
+  return typeof value === "string" && IMAGE_ID_SHAPE.test(value);
+}
+
+/**
+ * An id as a SENTENCE may print it: every unprintable byte is ESCAPED, never echoed raw.
+ *
+ * A refusal that printed a raw control byte would both be unreadable and let a corrupted record write
+ * escape sequences to a terminal, so the id travels as its own printed form — `\u0000`, `\u001b` — and a
+ * reader can still see exactly which byte was wrong.
+ */
+export function shownId(value) {
+  return String(value).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, (one) => `\\u${one.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
+
+/**
+ * EVERY image identity a record NAMES, in the record's own order, each one ONCE.
+ *
+ * An image is named here by `images[].id` — the `sha256:` id of the BYTES — and by nothing else: a ref
+ * is a name the same id may carry under another tag, and the record asserts the bytes. Two entries can
+ * share one id (a component with two services and one `image:` line produces exactly that), so the list
+ * is de-duplicated: asking twice about one image would report one absence twice.
+ *
+ * An entry carrying no id names no identity and contributes nothing — which is not a silent pass. A
+ * record whose entries ALL lack an id has named NO image, and the caller refuses it exactly as it
+ * refuses an empty array, because it is the same condition: nothing to look at.
+ *
+ * @param {object} record the record's facts, as read from `certificate.json`
+ * @returns {string[]} the ids, in order, without repeats
+ */
+export function namedImageIds(record) {
+  const list = Array.isArray(record?.images) ? record.images : [];
+  const ids = [];
+  for (const entry of list) {
+    if (entry === null || typeof entry !== "object") continue;
+    const id = typeof entry.id === "string" ? entry.id.trim() : "";
+    if (id !== "" && !ids.includes(id)) ids.push(id);
+  }
+  return ids;
+}
+
+/**
+ * IS THIS IMAGE STILL ON THIS HOST? Asked through the ONE image door — `scripts/image-door.sh id`.
+ *
+ * The door is not an implementation detail here, it is the contract: exit 0 means the image is here; a
+ * NON-ZERO exit means it is not, and the DOOR'S OWN SENTENCE says why (a container, a volume and a
+ * network are refused by name, and a name that resolves to no object at all is refused as that). So the
+ * sentence a refusal carries is the door's, and this file keeps no second vocabulary for images — and
+ * no second `docker` path.
+ *
+ * It is asked by the full `sha256:` id and not by the tag, because a tag can be moved onto another
+ * image: the record asserts THESE bytes, and Docker resolves a full id like any other reference.
+ *
+ * @param {string} id the `sha256:` id the record names — ALREADY validated by `isImageId`: a value the
+ *   process cannot hand to a child is refused at check 6 before this is reached, never raised here
+ * @param {{door?: string}} [options] the door's path, injectable so the reader is provable without Docker
+ * @returns {{present: boolean, heard: string}} `heard` is the door's own answer, or its own sentence
+ */
+export function imageOnHost(id, { door = path.join(ROOT, "scripts", "image-door.sh") } = {}) {
+  const result = spawnSync(door, ["id", id], { cwd: ROOT, encoding: "utf8", maxBuffer: 4 * 1024 * 1024 });
+  if (result.error !== undefined) {
+    return { present: false, heard: `the image door could not be run (${result.error.message})` };
+  }
+  if (result.status === 0) return { present: true, heard: String(result.stdout ?? "").trim() };
+  const sentence = String(result.stderr ?? "")
+    .split("\n")
+    .filter((line) => line.trim() !== "")
+    .pop();
+  return { present: false, heard: sentence ?? `the image door exited ${result.status}` };
+}
+
+// ---------------------------------------------------------------------------------------
+// Check 7 — the recorded tree identities must still be the trees
 // ---------------------------------------------------------------------------------------
 
 /** A recorded value in a sentence: `undefined` is a state, not a blank a reader can mistake for zero. */
@@ -458,18 +572,19 @@ function loadRecord(named, readBytes) {
 }
 
 // ---------------------------------------------------------------------------------------
-// The six checks, in order, each one line
+// The seven checks, in order, each one line
 // ---------------------------------------------------------------------------------------
 
 /**
- * Run the six checks against one named record and return the block's lines and the verdict.
+ * Run the seven checks against one named record and return the block's lines and the verdict.
  *
  * The ORDER is the proof, so the checks are written one after the other, in order, and a refusal is
  * thrown AT its own check — which means the lines below it are never printed (they did not run). No
  * check is skipped on the way: a record of a red run is refused for being that, not for a hash.
  *
  * @param {{certificate: string, sha256?: string, localOnly: boolean}} input
- * @param {{readBytes: Function, identities: Function, pairIdentity: Function, machinery: Function}} io
+ * @param {{readBytes: Function, identities: Function, pairIdentity: Function, machinery: Function,
+ *          imageOnHost: Function}} io
  * @param {string[]} [lines] the block being accumulated, OWNED BY THE CALLER so a refusal keeps the
  *   PASS lines of the checks that already ran: a refusal is a finding about how far the proof got, and
  *   a block that began at `REFUSED 5.` would hide that checks 1-4 passed
@@ -542,19 +657,68 @@ export function cite(input, io, lines = []) {
       : "the record is publishable, so no LOCAL-ONLY claim is needed or asked for",
   );
 
-  // 6 — the trees must still be the trees: the PAIR in BOTH modes, the components only for LOCAL-ONLY
+  // 6 — the bytes a LOCAL-ONLY record NAMES must still be on this host, and a publishable record asks
+  //     NOTHING. The POSITION is part of the rule: the existence of the bytes the record names is a
+  //     stronger and earlier finding than a comparison of trees — a record whose image is gone verifies
+  //     nothing at all, whatever its trees say.
+  const namedIds = namedImageIds(record);
+  if (!localOnly) {
+    pass(
+      6,
+      namedIds.length === 0
+        ? "the local daemon was NOT consulted and not one image was asked for: this record is publishable, so its claim is the two commit SHAs and anyone can rebuild those bytes from them — and it names no image at all, which is not a refusal here: the presence of a local image is not part of what a publishable record asserts"
+        : `the local daemon was NOT consulted and not one image was asked for: this record is publishable, so its claim is the two commit SHAs and anyone can rebuild those bytes from them, and the ${namedIds.length} image(s) it names are not part of what it asserts`,
+    );
+  } else {
+    if (namedIds.length === 0) {
+      const state = !Array.isArray(record.images)
+        ? "it carries no images array at all"
+        : record.images.length === 0
+          ? "its images array is empty"
+          : "no entry of its images array carries an id";
+      throw refuse(
+        6,
+        `the record ${loaded.factsFile} is LOCAL-ONLY and names NO image — ${state}: a LOCAL-ONLY record is the one whose bytes nobody else can reproduce, so a record that names no image verifies nothing about them, and passing it as "nothing to check" would be the false green this check exists to prevent — re-certify it with the images that run built`,
+      );
+    }
+    const malformed = namedIds.filter((id) => !isImageId(id));
+    if (malformed.length > 0) {
+      throw refuse(
+        6,
+        `this LOCAL-ONLY record carries ${malformed.length} value(s) in images[].id that are NOT valid image ids, so nothing could be asked about them: ${malformed.map(shownId).join(", ")} — a MALFORMED id is a different finding from an ABSENT image: an absent image is bytes this host no longer holds, while a malformed id is a value that cannot be looked up at all, because an image id is a sha256: digest and this is not one. Either way a record that cannot be asked about verifies nothing about bytes nobody else can reproduce, so it may not be cited until it is re-certified`,
+      );
+    }
+    const absent = [];
+    for (const id of namedIds) {
+      const answer = io.imageOnHost(id);
+      if (answer?.present !== true) absent.push({ id, heard: answer?.heard });
+    }
+    if (absent.length > 0) {
+      const missing = absent.map((one) => `${one.id}${one.heard === undefined ? "" : ` (${one.heard})`}`).join("; ");
+      throw refuse(
+        6,
+        `this LOCAL-ONLY record names ${absent.length} image(s) that are NOT on this host: ${missing} — uncommitted bytes cannot be rebuilt by anyone, ever, so a record naming an absent image verifies nothing: this record may not be cited until those images are back or it is re-certified. A publishable record is not checked this way, because its two commit SHAs let anyone rebuild those bytes`,
+      );
+    }
+    pass(
+      6,
+      `all ${namedIds.length} image(s) this LOCAL-ONLY record names are still on this host — asked one at a time through scripts/image-door.sh, by id: ${namedIds.join(", ")} — because uncommitted bytes cannot be rebuilt by anyone, ever, so a record naming an absent image would verify nothing`,
+    );
+  }
+
+  // 7 — the trees must still be the trees: the PAIR in BOTH modes, the components only for LOCAL-ONLY
   let currentPair;
   try {
     currentPair = io.pairIdentity();
   } catch (error) {
     throw refuse(
-      6,
+      7,
       `the pair's current tree identity cannot be resolved (${firstLine(error)}), so the tree this record ASSERTS cannot be compared with the pair here`,
     );
   }
   if (record.pair === null || typeof record.pair !== "object" || Array.isArray(record.pair)) {
     throw refuse(
-      6,
+      7,
       `the record carries no pair identity, and the subject of this format is THREE trees — the pair is where the assertion lives, so a record without it cannot be cited against the pair here`,
     );
   }
@@ -568,12 +732,12 @@ export function cite(input, io, lines = []) {
   if (!localOnly) {
     if (pairProblems.length > 0) {
       throw refuse(
-        6,
+        7,
         `${pairProblems.join("; ")} — ${pairRule}. The pair is also compared in BOTH modes: a component's commits still exist wherever the trees went, but the case the certificate is about must not have moved`,
       );
     }
     pass(
-      6,
+      7,
       `no component drift check applies: this record is publishable, so it names two commit SHAs whose bytes still exist wherever the working trees went — but the PAIR is compared in BOTH modes, because the pair is where the assertion lives, and it matches the record: ${pairSummary}. Its head is printed and NEVER compared (${pairRule})`,
     );
     return { lines, verdict: CITABLE };
@@ -584,7 +748,7 @@ export function cite(input, io, lines = []) {
     current = io.identities();
   } catch (error) {
     throw refuse(
-      6,
+      7,
       `the components' current tree identities cannot be resolved (${firstLine(error)}), so the uncommitted bytes this LOCAL-ONLY record describes cannot be compared with the trees it names`,
     );
   }
@@ -604,10 +768,10 @@ export function cite(input, io, lines = []) {
     );
   }
   if (reasons.length > 0) {
-    throw refuse(6, reasons.join(" "));
+    throw refuse(7, reasons.join(" "));
   }
   const summary = current.map((identity) => `${identity.name} head ${identity.head} diffHash ${identity.diffHash} untracked ${identity.untracked}`).join("; ");
-  pass(6, `both components' current tree identities match the record, and so does the pair's — which is compared in BOTH modes: ${summary}; ${pairSummary}. The pair's head is printed and NEVER compared (${pairRule})`);
+  pass(7, `both components' current tree identities match the record, and so does the pair's — which is compared in BOTH modes: ${summary}; ${pairSummary}. The pair's head is printed and NEVER compared (${pairRule})`);
 
   return { lines, verdict: CITABLE };
 }
@@ -621,9 +785,9 @@ export function cite(input, io, lines = []) {
  *
  * @param {string[]} argv `[--certificate <path>] [--sha256 <hash>] [--local-only]`
  * @param {{out?: object, err?: object, env?: object, readBytes?: Function, identities?: Function,
- *          pairIdentity?: Function, machinery?: Function}} [io] every reader is injectable, which is
- *   what lets the unit cases prove the six checks without the pair's product checkouts, a real
- *   history or a permission bit
+ *          pairIdentity?: Function, machinery?: Function, imageOnHost?: Function}} [io] every reader
+ *   is injectable, which is what lets the unit cases prove the seven checks without the pair's product
+ *   checkouts, a real history, a permission bit, or a Docker daemon
  * @returns {number} 0 CITABLE, 1 REFUSED, 2 misuse with nothing measured
  */
 export function main(argv, io = {}) {
@@ -634,6 +798,10 @@ export function main(argv, io = {}) {
     identities: io.identities ?? identitiesNow,
     pairIdentity: io.pairIdentity ?? pairIdentityNow,
     machinery: io.machinery ?? ((commit) => machineryOf(commit, { dir: ROOT })),
+    // THE DAEMON IS ASKED ONLY ABOUT A LOCAL-ONLY RECORD, and only through the image door. The default
+    // is the door itself so a human's run asks the real host; every unit case injects this, and case
+    // (c) asserts the count is 0 on the publishable path.
+    imageOnHost: io.imageOnHost ?? ((id) => imageOnHost(id)),
   };
 
   // THE BLOCK IS OWNED HERE and passed into `cite()`, not collected inside it: a refusal must keep the

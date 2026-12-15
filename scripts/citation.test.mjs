@@ -1,7 +1,15 @@
 /**
  * @file scripts/citation.test.mjs
- * @description WHAT `citation` MUST REFUSE, proven offline: the six checks, their ORDER, and the fact
+ * @description WHAT `citation` MUST REFUSE, proven offline: the seven checks, their ORDER, and the fact
  * that citing a record writes nothing at all.
+ *
+ * ## The seventh check, and why the COUNT moved
+ *
+ * Check 6 is the presence of the bytes a LOCAL-ONLY record names — asked through the image door, by the
+ * `sha256:` id the record carries — and the tree comparison that used to be check 6 is check 7. The
+ * ORDER is the reason: a record whose image is gone verifies nothing whatever its trees say, so its
+ * absence is a stronger and earlier finding than drift. Every case whose subject is a tree moved with
+ * it, and no assertion was loosened to fit the new number.
  *
  * ## What this file is
  *
@@ -65,6 +73,21 @@ const PAIR_TREE_MOVED = `sha256:${"5".repeat(64)}`;
 
 const CITABLE_LINE = "citation: CITABLE";
 
+/**
+ * ONE image a record NAMES, as `certify` records it: the `sha256:` id is the bytes, the ref is a name.
+ *
+ * It exists because a LOCAL-ONLY record with NO named image is itself a refusal since S3/D6, so every
+ * fixture in this file that must reach the tree checks names this image. The refusal of a record that
+ * names none is case (d)'s own subject and builds its own fixture.
+ */
+const RECORDED_IMAGE = Object.freeze({
+  component: "backend",
+  image: "testenv/llmwiki:d5173379e8be-e3b0c44298fc1c14",
+  id: `sha256:${"a".repeat(64)}`,
+  head: BACKEND_HEAD,
+  diff: CLEAN_DIFF_HASH,
+});
+
 /** One identity, exactly as `scripts/repositories.mjs`'s `treeIdentity` answers it. */
 function component(name, head, overrides = {}) {
   return {
@@ -110,15 +133,20 @@ function scratchRoot(t) {
  * A record PAIR on disk, written by `certify`'s own composer: `certificate.json` and
  * `certificate.txt`, in `evidence/<feature>/`, exactly where `certify` puts them.
  */
-function writePair(root, { feature = "two-agents", identities = CLEAN(), pair = PAIR(), mode = MODE_COMMITTED, scenarioExit = 0, tool = TOOL } = {}) {
+function writePair(root, { feature = "two-agents", identities = CLEAN(), pair = PAIR(), mode = MODE_COMMITTED, scenarioExit = 0, tool = TOOL, images } = {}) {
   const localOnly = mode === MODE_WORKING_TREE;
+  // A LOCAL-ONLY record NAMES the image its run built, and a publishable one needs to name nothing.
+  // The default follows the mode for one reason only: since S3/D6 a LOCAL-ONLY record that names no
+  // image is REFUSED at check 6, so a fixture that named none would answer check 6 instead of the
+  // subject of every other case in this file. That refusal has its own fixture in case (d).
+  const recordedImages = images ?? (localOnly ? [RECORDED_IMAGE] : []);
   const composed = composeRecord({
     feature,
     decision: { mode, localOnly, publishable: !localOnly },
     identities,
     pair,
     tool,
-    images: [],
+    images: recordedImages,
     scenario: {
       exit: scenarioExit,
       artifact: "artifacts/testenv/20260102T030405Z/scenario-all-junit.xml",
@@ -151,10 +179,14 @@ function fingerprint(directory) {
  * The fingerprint is asserted on EVERY case that names a pair directory, which is what makes "a
  * citation is a read" a measurement instead of a claim.
  */
-function citation(argv, { watch, env = {}, identities, pair, machinery, readBytes } = {}) {
+function citation(argv, { watch, env = {}, identities, pair, machinery, readBytes, imageOnHost } = {}) {
   const before = watch === undefined ? undefined : fingerprint(watch);
   const out = [];
   const err = [];
+  // THE DAEMON IS NEVER ASKED BY A UNIT CASE: the presence reader is injected on EVERY case, and its
+  // calls are returned so a case can assert it was never CALLED at all — which is how the publishable
+  // path is proven, not merely described.
+  const imageCalls = [];
   const io = {
     env,
     out: { write: (chunk) => out.push(chunk) },
@@ -169,6 +201,10 @@ function citation(argv, { watch, env = {}, identities, pair, machinery, readByte
     io.machinery = machinery ?? (() => ({ same: true, head: TOOL.commit, detail: "it IS this checkout's HEAD" }));
   }
   if (readBytes !== undefined) io.readBytes = readBytes;
+  io.imageOnHost = (id) => {
+    imageCalls.push(id);
+    return imageOnHost === undefined ? { present: true, heard: id } : imageOnHost(id);
+  };
 
   const code = citeMain(argv, io);
   if (before !== undefined) {
@@ -176,7 +212,7 @@ function citation(argv, { watch, env = {}, identities, pair, machinery, readByte
   }
   const text = out.join("");
   const lines = text.split("\n").filter((line) => line !== "");
-  return { code, out: text, err: err.join(""), lines, last: lines[lines.length - 1] };
+  return { code, out: text, err: err.join(""), lines, last: lines[lines.length - 1], imageCalls };
 }
 
 /** Every refusal: exit 1, one REFUSED line naming its check, and a paste-ready verdict line. */
@@ -195,7 +231,7 @@ function assertRefused(result, check, patterns) {
 // S5 — checks 1..6 in order, and the block a human pastes into a report
 // ---------------------------------------------------------------------------------------
 
-test("S5: a publishable CERTIFIED record passes all six checks in order and ends with 'citation: CITABLE'", (t) => {
+test("S5: a publishable CERTIFIED record passes all seven checks in order and ends with 'citation: CITABLE'", (t) => {
   const root = scratchRoot(t);
   const pair = writePair(root);
   const result = citation([], { watch: pair.directory, env: { CITATION_CERTIFICATE: pair.json } });
@@ -204,11 +240,11 @@ test("S5: a publishable CERTIFIED record passes all six checks in order and ends
   assert.equal(result.err, "");
   assert.equal(result.last, CITABLE_LINE, "the last line is the verdict ALONE, which is what a human pastes");
   const passes = result.lines.filter((line) => line.startsWith("PASS "));
-  assert.equal(passes.length, 6, `one line per check: ${result.out}`);
-  for (let check = 1; check <= 6; check += 1) assert.match(passes[check - 1], new RegExp(`^PASS ${check}\\. `));
+  assert.equal(passes.length, 7, `one line per check: ${result.out}`);
+  for (let check = 1; check <= 7; check += 1) assert.match(passes[check - 1], new RegExp(`^PASS ${check}\\. `));
   // Check 2 without a --sha256 still makes the act reproducible: the file's own sha256 is printed.
   assert.match(result.out, new RegExp(sha256Of(readFileSync(pair.json)).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
-  // Check 6 for a publishable record is a PASS and not a skip: the trees are simply not its subject.
+  // Check 7 for a publishable record is a PASS and not a skip: the trees are simply not its subject.
   assert.match(result.out, /publishable[\s\S]*commit SHAs/);
 });
 
@@ -431,7 +467,7 @@ test("S5: drift by diffHash is REFUSED naming the component, the recorded value 
   const moved = LOCAL();
   moved[0] = { ...moved[0], diffHash: "sha256:9999999999999999" };
   const result = citation(["--local-only"], { watch: pair.directory, env: { CITATION_CERTIFICATE: pair.json }, identities: moved });
-  assertRefused(result, 6, [/backend/, new RegExp(BACKEND_DIRTY), /sha256:9999999999999999/]);
+  assertRefused(result, 7, [/backend/, new RegExp(BACKEND_DIRTY), /sha256:9999999999999999/]);
 });
 
 test("S5: drift by head is REFUSED naming both heads (1)", (t) => {
@@ -440,7 +476,7 @@ test("S5: drift by head is REFUSED naming both heads (1)", (t) => {
   const moved = LOCAL();
   moved[1] = { ...moved[1], head: "3".repeat(40) };
   const result = citation(["--local-only"], { watch: pair.directory, env: { CITATION_CERTIFICATE: pair.json }, identities: moved });
-  assertRefused(result, 6, [/frontend/, new RegExp(FRONTEND_HEAD), new RegExp("3".repeat(40))]);
+  assertRefused(result, 7, [/frontend/, new RegExp(FRONTEND_HEAD), new RegExp("3".repeat(40))]);
 });
 
 test("S5: a COMPONENT's drift explains the COMPONENT's own rule, and never borrows the PAIR's", (t) => {
@@ -459,7 +495,7 @@ test("S5: a COMPONENT's drift explains the COMPONENT's own rule, and never borro
 
   // PRESENT: the component, the field that moved, and the COMPONENT rule — the four fields a
   // component's identity is, and the reason its drift refuses a LOCAL-ONLY record.
-  assertRefused(result, 6, [/frontend: untrackedDigest was/, /a COMPONENT is compared on its OWN tree identity/, /`diffHash`/, /`untrackedDigest`/]);
+  assertRefused(result, 7, [/frontend: untrackedDigest was/, /a COMPONENT is compared on its OWN tree identity/, /`diffHash`/, /`untrackedDigest`/]);
   // ABSENT: every phrase that belongs to the PAIR's rule. Each one was in the shipped sentence.
   for (const pairPhrase of [/compared by its CONTENT/, /publishes records INTO the pair/, /survive its own publication/, /headTreeHash/]) {
     assert.doesNotMatch(result.out, pairPhrase, `a COMPONENT's drift must not borrow the PAIR's explanation: ${result.out}`);
@@ -472,7 +508,7 @@ test("S5: a COMPONENT's drift explains the COMPONENT's own rule, and never borro
     identities: moved,
     pair: PAIR({ headTreeHash: PAIR_TREE_MOVED }),
   });
-  assertRefused(both, 6, [/frontend: untrackedDigest was/, /a COMPONENT is compared on its OWN tree identity/, /pair: headTreeHash was/, /compared by its CONTENT/]);
+  assertRefused(both, 7, [/frontend: untrackedDigest was/, /a COMPONENT is compared on its OWN tree identity/, /pair: headTreeHash was/, /compared by its CONTENT/]);
 });
 
 test("S5: drift by the UNTRACKED COUNT ALONE is REFUSED — the case a head+diffHash comparison would pass", (t) => {
@@ -490,7 +526,7 @@ test("S5: drift by the UNTRACKED COUNT ALONE is REFUSED — the case a head+diff
   assert.notEqual(moved[0].untracked, recorded[0].untracked);
 
   const result = citation(["--local-only"], { watch: pair.directory, env: { CITATION_CERTIFICATE: pair.json }, identities: moved });
-  assertRefused(result, 6, [/backend/, /untracked/, /was 0/, /is now 1/]);
+  assertRefused(result, 7, [/backend/, /untracked/, /was 0/, /is now 1/]);
 
   // The comparison is this module's own literal rule, so it is also proven where it lives.
   const problems = compareIdentities(recorded, moved);
@@ -537,7 +573,7 @@ test("S5: the untracked-only drift, end to end on a REAL repository — the two 
     env: { CITATION_CERTIFICATE: pair.json },
     identities: [moved, LOCAL()[1]],
   });
-  assertRefused(result, 6, [/backend/, /untracked was 0 in the record and is now 1/]);
+  assertRefused(result, 7, [/backend/, /untracked was 0 in the record and is now 1/]);
 });
 
 test("S6: the record discloses what the identity does NOT bind — a file's mode and its timestamps — under a stable id", (t) => {
@@ -568,7 +604,7 @@ test("S5: a publishable record STAYS citable while the current trees are dirty �
   const result = citation([], { watch: pair.directory, env: { CITATION_CERTIFICATE: pair.json }, identities: dirtyNow });
   assert.equal(result.code, 0, result.out + result.err);
   assert.equal(result.last, CITABLE_LINE);
-  assert.match(result.out, /^PASS 6\..*publishable/m);
+  assert.match(result.out, /^PASS 7\..*publishable/m);
 });
 
 test("S15: the PAIR is compared in BOTH modes — the case file moving by one byte refuses a LOCAL-ONLY record AND a publishable one", (t) => {
@@ -586,7 +622,7 @@ test("S15: the PAIR is compared in BOTH modes — the case file moving by one by
     assert.equal(movedPair.head, recordedPair.head, "the pair is still at the same HEAD");
     const result = citation(["--local-only"], { watch: pair.directory, env: { CITATION_CERTIFICATE: pair.json }, identities, pair: movedPair });
 
-    assertRefused(result, 6, [/pair/, new RegExp(PAIR_DIRTY), new RegExp(CLEAN_DIFF_HASH)]);
+    assertRefused(result, 7, [/pair/, new RegExp(PAIR_DIRTY), new RegExp(CLEAN_DIFF_HASH)]);
     assert.match(result.out, /compared in BOTH modes/);
     // REFUSAL (b) IS NOT WEAKENED BY THE CONTENT RULE: an UNCOMMITTED byte in a tracked case path is
     // still caught by `diffHash`, and that is a different field from the one that binds HEAD's content.
@@ -608,7 +644,7 @@ test("S15: a COMMITTED byte in a tracked case path moves headTreeHash, and the p
     const movedPair = PAIR({ head: "0".repeat(40), headTreeHash: PAIR_TREE_MOVED });
     const result = citation(["--local-only"], { watch: pair.directory, env: { CITATION_CERTIFICATE: pair.json }, identities, pair: movedPair });
 
-    assertRefused(result, 6, [/pair/, /headTreeHash/, new RegExp(PAIR_TREE_MOVED)]);
+    assertRefused(result, 7, [/pair/, /headTreeHash/, new RegExp(PAIR_TREE_MOVED)]);
     assert.doesNotMatch(
       result.out,
       /pair: head was/,
@@ -633,7 +669,7 @@ test("S15: the pair's compared fields are the FOUR content fields — an uncommi
   ]) {
     const movedPair = PAIR({ [field]: value });
     const result = citation(["--local-only"], { watch: pair.directory, env: { CITATION_CERTIFICATE: pair.json }, identities: LOCAL(), pair: movedPair });
-    assertRefused(result, 6, [/pair/, new RegExp(`pair: ${field} was`)]);
+    assertRefused(result, 7, [/pair/, new RegExp(`pair: ${field} was`)]);
   }
 });
 
@@ -693,13 +729,13 @@ test("S15: the record cannot REDUCE what is compared — its own comparedFields 
   // though the record does not list it at all. A record cannot buy itself a citation by editing a list.
   const movedContent = PAIR({ headTreeHash: PAIR_TREE_MOVED });
   const refused = citation([], { watch: pair.directory, env: { CITATION_CERTIFICATE: pair.json }, pair: movedContent });
-  assertRefused(refused, 6, [/pair: headTreeHash was/, new RegExp(PAIR_TREE_MOVED)]);
+  assertRefused(refused, 7, [/pair: headTreeHash was/, new RegExp(PAIR_TREE_MOVED)]);
   assert.doesNotMatch(refused.out, /pair: head was/, "`head` is still not compared, whatever the record claims");
 
   // AND THE SAME WITH A LIST THAT CLAIMS NOTHING AT ALL: an empty list is not an exemption either.
   writeFileSync(pair.json, `${JSON.stringify({ ...document, pair: { ...document.pair, comparedFields: [] } }, null, 2)}\n`);
   const empty = citation([], { watch: pair.directory, env: { CITATION_CERTIFICATE: pair.json }, pair: movedContent });
-  assertRefused(empty, 6, [/pair: headTreeHash was/]);
+  assertRefused(empty, 7, [/pair: headTreeHash was/]);
 });
 
 test("S15: a record SURVIVES ITS OWN PUBLICATION — committing the evidence moves the pair's head, and nothing it is compared on", (t) => {
@@ -763,7 +799,7 @@ test("S5: the ORDER is part of the rule — a record failing two checks names th
     machinery: () => ({ same: false, head: HEAD_NOW, detail: "it is not this checkout's HEAD" }),
   });
   assertRefused(result, 3, [/NOT CERTIFIED/]);
-  assert.doesNotMatch(result.out, /^REFUSED [456]\./m);
+  assert.doesNotMatch(result.out, /^REFUSED [4567]\./m);
   assert.doesNotMatch(result.out, /^PASS 3\./m, "the checks after the failing one are not run, so they print nothing");
 
   // Check 1 precedes check 2: a file that does not exist is refused as a missing record, not as a
@@ -965,9 +1001,9 @@ test("S8: the index page lists five verbs in one sentence, and citation's page s
 
   const page = commandHelp(parse(["citation", "--help"]).command);
   assert.match(page, /make target: citation/);
-  // The guarantees state the six checks AND their order, the human's flag, and the publishable half.
-  assert.match(page, /SIX CHECKS IN THIS ORDER/);
-  for (const subject of ["schema", "sha256", "CERTIFIED", "EQUALS", "--local-only", "untrackedDigest", "headTreeHash", "pair"]) {
+  // The guarantees state the seven checks AND their order, the human's flag, and the publishable half.
+  assert.match(page, /SEVEN CHECKS IN THIS ORDER/);
+  for (const subject of ["schema", "sha256", "CERTIFIED", "EQUALS", "--local-only", "scripts/image-door.sh", "untrackedDigest", "headTreeHash", "pair"]) {
     assert.ok(page.includes(subject), `the page names ${subject} as one of the checks`);
   }
   assert.doesNotMatch(page, /\bancestor\b/, "the page never calls the rule an ancestry rule: the equality replaced it");
@@ -976,9 +1012,11 @@ test("S8: the index page lists five verbs in one sentence, and citation's page s
   assert.match(page, /survive its own publication/i, "the page states why the pair is compared by content");
   assert.match(page, /the claim is theirs/);
   assert.match(page, /publishable[\s\S]*compared in BOTH modes/);
-  // And the doesNot half: three things it explicitly refuses to be.
+  // And the doesNot half: three things it explicitly refuses to be. The half about images MOVED with the
+  // check: the old sentence said it does not re-read the images at all, which this unit made false.
   assert.match(page, /does not re-run the scenario/);
-  assert.match(page, /does not re-read the images/);
+  assert.match(page, /re-reads NEITHER the stamps NOR the bytes/);
+  assert.match(page, /still on this host/);
   assert.match(page, /only whether this record may be cited TODAY/);
 });
 
@@ -1062,4 +1100,165 @@ test("S6: the DISCLOSED LIMIT is true — the identity binds untracked CONTENT, 
   assert.ok(entry !== undefined, "the record still discloses what is not bound, under a stable id");
   assert.match(entry.text, /MODE/);
   assert.match(entry.text, /untrackedDigest/);
+});
+
+// ---------------------------------------------------------------------------------------
+// S3/D6 — a LOCAL-ONLY record must still HAVE the bytes it names, and a publishable one
+// never asks the daemon at all
+// ---------------------------------------------------------------------------------------
+
+/** A recorded id that is NOT on this host: the missing subject of every refusal below. */
+const MISSING_IMAGE_ID = `sha256:${"b".repeat(64)}`;
+
+/** A path as a regex, so a refusal's own sentence about a file can be asserted literally. */
+const literal = (text) => new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+
+test("S3/D6(a): a LOCAL-ONLY record whose recorded image is GONE is REFUSED at 6, naming the FULL missing id (1)", (t) => {
+  const root = scratchRoot(t);
+  const recorded = { ...RECORDED_IMAGE, id: MISSING_IMAGE_ID };
+  const pair = writePair(root, { mode: MODE_WORKING_TREE, identities: LOCAL(), images: [recorded] });
+  const result = citation(["--local-only"], {
+    watch: pair.directory,
+    env: { CITATION_CERTIFICATE: pair.json },
+    identities: LOCAL(),
+    imageOnHost: (id) =>
+      id === MISSING_IMAGE_ID
+        ? { present: false, heard: `'${id}' is not an image — no image, container, volume or network carries that name here, and this door acts on IMAGES only` }
+        : { present: true, heard: id },
+  });
+
+  assertRefused(result, 6, [
+    /LOCAL-ONLY/,
+    literal(MISSING_IMAGE_ID),
+    /cannot be rebuilt by anyone, ever/,
+    /verifies nothing/,
+  ]);
+  // THE ID IN FULL — not a tag, not a prefix: a reader who has to find out which image is gone must be
+  // able to paste what the refusal printed. The door's own sentence travels beside it, unre-worded.
+  const line = result.lines.find((one) => one.startsWith("REFUSED 6."));
+  assert.ok(line.includes(MISSING_IMAGE_ID), `the missing id is printed in full: ${line}`);
+  assert.match(line, /is not an image/, "and the door's own sentence says why it is not here");
+  // THE POSITION IS PART OF THE RULE: the checks before it ran, and the tree comparison never did.
+  assert.deepEqual(
+    result.lines.map((one) => one.match(/^(?:PASS|REFUSED) \d\./)?.[0] ?? "verdict"),
+    ["PASS 1.", "PASS 2.", "PASS 3.", "PASS 4.", "PASS 5.", "REFUSED 6.", "verdict"],
+  );
+  // The daemon was asked about the recorded id and about nothing else.
+  assert.deepEqual(result.imageCalls, [MISSING_IMAGE_ID]);
+  assert.doesNotMatch(result.out, /^PASS 7\./m, "a record whose bytes are gone never reaches the tree check");
+});
+
+test("S3/D6(b): every image a LOCAL-ONLY record names is on this host — PASS 6, and the TREE comparison is check 7", (t) => {
+  const root = scratchRoot(t);
+  // ONE COMPONENT, TWO SERVICES, ONE IMAGE — recorded as two entries with one id, exactly as `certify`
+  // writes it. The second image belongs to the other component.
+  const second = { ...RECORDED_IMAGE, component: "frontend", image: "testenv/agentdoc-web:eb5a430c5dcd-e3b0c44298fc1c14", id: `sha256:${"c".repeat(64)}` };
+  const pair = writePair(root, { mode: MODE_WORKING_TREE, identities: LOCAL(), images: [RECORDED_IMAGE, RECORDED_IMAGE, second] });
+
+  const citable = citation(["--local-only"], { watch: pair.directory, env: { CITATION_CERTIFICATE: pair.json }, identities: LOCAL() });
+  assert.equal(citable.code, 0, citable.out + citable.err);
+  assert.equal(citable.last, CITABLE_LINE);
+  assert.match(citable.out, /^PASS 6\..*still on this host/m, "the presence of the bytes is stated as its own PASS");
+  assert.match(citable.out, /^PASS 7\./m, "the tree comparison is check 7 now, and it RAN");
+  assert.deepEqual(citable.imageCalls, [RECORDED_IMAGE.id, second.id], "each NAMED id is asked about ONCE, and only those");
+
+  // AND THE TREE CHECK KEEPS ITS OWN FINDING UNDER ITS NEW NUMBER: drift is REFUSED 7, never 6.
+  const moved = LOCAL();
+  moved[0] = { ...moved[0], diffHash: "sha256:9999999999999999" };
+  const drifted = citation(["--local-only"], { watch: pair.directory, env: { CITATION_CERTIFICATE: pair.json }, identities: moved });
+  assertRefused(drifted, 7, [/backend/, new RegExp(BACKEND_DIRTY), /sha256:9999999999999999/]);
+  assert.match(drifted.out, /^PASS 6\./m, "the image check PASSED, so the refusal is the tree's — and it says 7");
+});
+
+test("S3/D6(c): a PUBLISHABLE record does not depend on the local daemon at all — PASS 6 says so and the reader is NEVER called", (t) => {
+  const root = scratchRoot(t);
+  // The record NAMES images and they are still not consulted: the claim of a publishable record is the
+  // two commit SHAs, and a local image is not part of what it asserts.
+  const pair = writePair(root, { images: [RECORDED_IMAGE] });
+  const result = citation([], { watch: pair.directory, env: { CITATION_CERTIFICATE: pair.json } });
+  assert.equal(result.code, 0, result.out + result.err);
+  assert.equal(result.last, CITABLE_LINE);
+  assert.match(result.out, /^PASS 6\..*local daemon was NOT consulted/m);
+  assert.deepEqual(result.imageCalls, [], "the count is 0: a publishable record asks the daemon NOTHING");
+  assert.match(result.out, /^PASS 7\./m, "and the pair's tree comparison is check 7, which still runs");
+
+  // THE SAME, ON A HOST WITH NO IMAGE AT ALL: the injected reader refuses everything, and it is never
+  // reached — which is what "does not depend on the local daemon" means, measured instead of stated.
+  const nothingHere = citation([], {
+    watch: pair.directory,
+    env: { CITATION_CERTIFICATE: pair.json },
+    imageOnHost: () => ({ present: false, heard: "no image of any kind is here" }),
+  });
+  assert.equal(nothingHere.code, 0, `a publishable record must not consult the daemon: ${nothingHere.out}${nothingHere.err}`);
+  assert.equal(nothingHere.last, CITABLE_LINE);
+  assert.deepEqual(nothingHere.imageCalls, []);
+});
+
+test("S3/D6(d): a LOCAL-ONLY record that names NO image is REFUSED at 6 — 'nothing to check' is not a pass", (t) => {
+  const root = scratchRoot(t);
+
+  // (i) AN EMPTY images ARRAY.
+  const empty = writePair(root, { feature: "no-images-empty", mode: MODE_WORKING_TREE, identities: LOCAL(), images: [] });
+  const emptyResult = citation(["--local-only"], { watch: empty.directory, env: { CITATION_CERTIFICATE: empty.json }, identities: LOCAL() });
+  assertRefused(emptyResult, 6, [/LOCAL-ONLY/, /names NO image/, /its images array is empty/, /verifies nothing/]);
+  assert.match(emptyResult.lines.find((one) => one.startsWith("REFUSED 6.")), literal(empty.json), "the refusal names the record");
+  assert.deepEqual(emptyResult.imageCalls, [], "a record that names nothing has nothing to ask about");
+
+  // (ii) NO images ARRAY AT ALL — a different state, the same refusal, said in its own words.
+  const absent = writePair(root, { feature: "no-images-absent", mode: MODE_WORKING_TREE, identities: LOCAL(), images: [] });
+  const document = JSON.parse(readFileSync(absent.json, "utf8"));
+  delete document.images;
+  writeFileSync(absent.json, `${JSON.stringify(document, null, 2)}\n`);
+  const absentResult = citation(["--local-only"], { watch: absent.directory, env: { CITATION_CERTIFICATE: absent.json }, identities: LOCAL() });
+  assertRefused(absentResult, 6, [/names NO image/, /carries no images array at all/]);
+  assert.deepEqual(absentResult.imageCalls, []);
+
+  // (iii) ENTRIES THAT CARRY NO ID: an array is not a name either, so this cannot slip past as "there
+  // was something to look at". A record edited to drop ids would otherwise buy itself a citation.
+  const idless = writePair(root, { feature: "no-images-idless", mode: MODE_WORKING_TREE, identities: LOCAL(), images: [{ component: "backend", image: "testenv/llmwiki:local" }] });
+  const idlessResult = citation(["--local-only"], { watch: idless.directory, env: { CITATION_CERTIFICATE: idless.json }, identities: LOCAL() });
+  assertRefused(idlessResult, 6, [/names NO image/, /no entry of its images array carries an id/]);
+  assert.deepEqual(idlessResult.imageCalls, []);
+});
+
+test("S3/D6(e): a PUBLISHABLE record with NO images array is NOT a refusal — its claim is the two SHAs", (t) => {
+  const root = scratchRoot(t);
+  const pair = writePair(root, { images: [] });
+  const document = JSON.parse(readFileSync(pair.json, "utf8"));
+  delete document.images;
+  writeFileSync(pair.json, `${JSON.stringify(document, null, 2)}\n`);
+
+  const result = citation([], { watch: pair.directory, env: { CITATION_CERTIFICATE: pair.json } });
+  assert.equal(result.code, 0, result.out + result.err);
+  assert.equal(result.last, CITABLE_LINE);
+  assert.match(result.out, /^PASS 6\..*names no image at all/m, "the PASS line says it, so a reader is not left guessing");
+  assert.match(result.out, /not a refusal here/);
+  assert.match(result.out, /^PASS 7\./m, "and check 7 still runs: the pair is compared in both modes");
+  assert.deepEqual(result.imageCalls, []);
+});
+
+test("S3/D6(f): an id that cannot be handed to the door is REFUSED at 6, not thrown", (t) => {
+  const root = scratchRoot(t);
+  // A NUL byte inside an id is reachable only through a hand-edited or corrupted record, and it is the
+  // one shape that made the door call itself throw: `spawnSync` refuses an argument carrying a null
+  // byte, the exception escaped `main()`, and the reader got NO refusal and NO verdict. A value the
+  // process cannot even hand to the door is a FINDING ABOUT THE RECORD, so it is refused at check 6.
+  const malformed = `sha256:${"a".repeat(10)}\u0000${"b".repeat(10)}`;
+  const pair = writePair(root, { mode: MODE_WORKING_TREE, identities: LOCAL(), images: [{ ...RECORDED_IMAGE, id: malformed }] });
+  assert.equal(JSON.parse(readFileSync(pair.json, "utf8")).images[0].id, malformed, "the NUL byte survives into the record on disk");
+
+  const result = citation(["--local-only"], { watch: pair.directory, env: { CITATION_CERTIFICATE: pair.json }, identities: LOCAL() });
+
+  // THE DECISIVE ASSERTION: the program ANSWERS about the record instead of dying — exit 1, a REFUSED
+  // line at check 6, and a verdict line a human can paste.
+  assertRefused(result, 6, [/MALFORMED/, /NOT valid image ids/, /re-certified/]);
+  const line = result.lines.find((one) => one.startsWith("REFUSED 6."));
+  assert.ok(line.includes("\\u0000"), `the offending byte is printed ESCAPED, so the line is readable: ${line}`);
+  assert.doesNotMatch(`${result.out}${result.err}`, /\u0000/, "no raw control byte reaches the terminal");
+  assert.doesNotMatch(`${result.out}${result.err}`, /null bytes|TypeError/, "nothing crashed: no spawnSync error text anywhere");
+  assert.deepEqual(result.imageCalls, [], "a value that cannot be an id is never handed to the door");
+  // A MALFORMED id is NOT the same claim as an ABSENT image, and the refusal says which of the two it
+  // is — an absence is bytes this host no longer holds, and this is a value that cannot be looked up.
+  assert.match(result.out, /ABSENT image/);
+  assert.doesNotMatch(result.out, /^PASS 7\./m, "the tree comparison never ran");
 });
