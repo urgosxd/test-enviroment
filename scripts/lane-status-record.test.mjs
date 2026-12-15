@@ -53,7 +53,13 @@ after(() => {
 const RECORD = "scenario-status.json";
 
 /** The decided schema, CLOSED: every key always present, and nothing else beside them. */
-const KEYS = ["code", "finished", "label", "reason", "report", "verdict"];
+const KEYS = ["code", "finished", "invocation", "label", "reason", "report", "verdict"];
+
+/**
+ * The variable the CLI hands its child, spelled as a LITERAL: it is a contract between two files, and a
+ * test that imported the constant could not notice one side renaming it.
+ */
+const INVOCATION = "TESTENV_SCENARIO_INVOCATION";
 
 /**
  * A pair view with the TWO members `profile()` reads. Deliberately unlike the real manifest: a value
@@ -268,4 +274,69 @@ test("8. the resolver refuses to invent a directory for a RUN_ID that derives no
     /derive|token/,
     "an underivable RUN_ID was given an artifact directory instead of being refused",
   );
+});
+
+// ---------------------------------------------------------------------------------------
+// 9. The tie to the invocation: the record carries the value the CLI handed the child
+// ---------------------------------------------------------------------------------------
+//
+// A record on disk is not automatically THIS run's verdict. The recipe clears it and then runs the
+// lane, and the clear can fail (an artifact directory nobody may write into), which stops `make`
+// before the lane starts — so the CLI compares the record's invocation with the one it generated.
+// That comparison is only meaningful if the writer RECORDS the value, which is what this case pins:
+// the child inherits the CLI's environment through `make`, so the value is read from `process.env`.
+
+/**
+ * Run `body` with `TESTENV_SCENARIO_INVOCATION` set to `value` (or absent), and restore the ambient
+ * environment afterwards, so no later case in this file — or in another suite sharing the process —
+ * can answer differently because of this one.
+ */
+function withInvocation(value, body) {
+  const previous = process.env[INVOCATION];
+  if (value === undefined) delete process.env[INVOCATION];
+  else process.env[INVOCATION] = value;
+  try {
+    return body();
+  } finally {
+    if (previous === undefined) delete process.env[INVOCATION];
+    else process.env[INVOCATION] = previous;
+  }
+}
+
+test("9. the record carries the invocation the CLI handed the child, and `null` when it handed none", () => {
+  const handed = "7b3d1f60-5c22-4a89-9e44-0a1f2d3c5b67";
+  const withValue = fresh("invocation-handed");
+
+  withInvocation(handed, () => {
+    writeScenarioStatus(withValue, { verdict: "green", code: 0, label: "all", report: null, reason: null });
+  });
+
+  const recorded = readRecord(withValue);
+  assert.equal(
+    recorded.invocation,
+    handed,
+    `the record carries ${JSON.stringify(recorded.invocation)} instead of the invocation the CLI handed the child, so a PREVIOUS run's verdict could be read as this one's`,
+  );
+  assert.deepEqual(Object.keys(recorded).sort(), KEYS, "the key is not part of the closed schema");
+
+  // THE OTHER HALF, and it must not be read as the same case: under `certify`'s sub-make no value is
+  // handed over, and that record must still be WRITABLE and readable — `null` is a decided value, not
+  // a missing one, because the record's schema always carries every key.
+  const withNone = fresh("invocation-absent");
+  withInvocation(undefined, () => {
+    writeScenarioStatus(withNone, { verdict: "green", code: 0, label: "all", report: null, reason: null });
+  });
+
+  const bare = readRecord(withNone);
+  assert.equal(bare.invocation, null, `a record written with no invocation carries ${JSON.stringify(bare.invocation)}, not null`);
+  assert.ok(Object.hasOwn(bare, "invocation"), "a record written with no invocation omits the key instead of carrying null");
+  assert.deepEqual(Object.keys(bare).sort(), KEYS);
+
+  // An EMPTY value is absent, not an invocation: two runs must never compare equal because one of them
+  // handed down a blank.
+  const withEmpty = fresh("invocation-empty");
+  withInvocation("", () => {
+    writeScenarioStatus(withEmpty, { verdict: "green", code: 0, label: "all", report: null, reason: null });
+  });
+  assert.equal(readRecord(withEmpty).invocation, null, "an empty value was recorded as an invocation");
 });

@@ -39,18 +39,30 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 
-import { runArtifactsDirectory, SCENARIO_STATUS_FILE } from "../scenarios/lib/lane.mjs";
+import { runArtifactsDirectory, SCENARIO_INVOCATION_VARIABLE, SCENARIO_STATUS_FILE } from "../scenarios/lib/lane.mjs";
 
 // RE-EXPORTED, not redeclared: the record's NAME has ONE owner — the module that writes it — and a
 // second literal here would be the very drift this reader exists to prevent (the reader would name a
 // file the writer never writes, and only a round-trip test would notice, on the day one of the two
 // strings changed). Consumers of this module keep importing the name from here; only the string moved.
-export { SCENARIO_STATUS_FILE };
+export { SCENARIO_INVOCATION_VARIABLE, SCENARIO_STATUS_FILE };
 
 /** The verdicts a record may carry — CLOSED, because the caller's 1-versus-2 decision reads it. */
 export const SCENARIO_VERDICTS = ["green", "red", "refused"];
 
-/** The record's schema, CLOSED: every one of these keys is always present, `null` included. */
+/**
+ * The record's schema, CLOSED: every one of these keys is always present, `null` included, in every
+ * record the writer produces.
+ *
+ * `invocation` is deliberately NOT in this list, and that is not a hole in the closed schema: it is
+ * the one key whose ABSENCE is meaningful. A record written by the writer always carries it (possibly
+ * `null`), while a record from before the tie existed carries nothing there — and both must be READ
+ * rather than refused, because both are honest records whose invocation simply does not match this
+ * process's. The caller answers them with the same could-not-determine branch, so refusing them here
+ * would only change the sentence, not the outcome. The value is NORMALISED by
+ * {@link readScenarioStatus} instead: a string is taken as-is, and anything else — absent, `null`, a
+ * number, an empty string — reads as `null`, which no invocation can equal.
+ */
 const SCENARIO_STATUS_KEYS = ["verdict", "code", "label", "report", "reason", "finished"];
 
 /**
@@ -80,12 +92,17 @@ export function scenarioStatusDirectory(env = process.env, pair = undefined) {
  * would be a crash dressed up as a bad invocation — exactly the confusion this whole feature
  * removes. Every unreadable state has its own sentence, and the sentence says WHICH state was found:
  *
- *   {ok: true,  path, record}
+ *   {ok: true,  path, record}   — `record.invocation` is the string this record was written under,
+ *                                 or `null`; the CALLER decides whether it is this invocation's
  *   {ok: false, path, reason}   absent / unreadable / not JSON / not an object / a missing key /
  *                               an unknown verdict / a verdict with no integer code
  *
  * `reason` is one clause meant to be read after "could not determine the lane's status —", so it
  * names the state and never the caller's typing.
+ *
+ * WHAT THIS DELIBERATELY DOES NOT DECIDE: whether the record belongs to the invocation asking. That
+ * comparison is the caller's, because only the caller holds the value it handed its child; a reader
+ * that guessed it would be a second source of truth for one fact.
  *
  * @param {string} directory - the run's UN-STAMPED artifact directory
  * @returns {{ok: boolean, path: string, record?: object, reason?: string}}
@@ -141,5 +158,20 @@ export function readScenarioStatus(directory) {
     };
   }
 
-  return { ok: true, path: target, record: parsed };
+  return { ok: true, path: target, record: { ...parsed, invocation: normaliseInvocation(parsed.invocation) } };
+}
+
+/**
+ * A record's `invocation`, normalised to the two shapes the caller can act on: an opaque string, or
+ * `null` for "this record was written by a process that was handed none".
+ *
+ * Anything else — a number, an object, an empty string — is `null` too, on purpose: it cannot be the
+ * value this invocation generated, so the honest answer is "not this run's outcome" rather than a
+ * comparison against a shape nobody promised.
+ *
+ * @param {unknown} value
+ * @returns {string|null}
+ */
+function normaliseInvocation(value) {
+  return typeof value === "string" && value !== "" ? value : null;
 }

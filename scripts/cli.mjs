@@ -42,6 +42,7 @@
  */
 
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -53,8 +54,10 @@ import { FEATURE_PATTERN } from "./certify.mjs";
 // THE LANE'S OWN VERDICT, read back from the record it wrote. `scenario`'s exit code is not make's
 // any more, and the record's path and schema are decided in ONE place — `scenarios/lib/lane.mjs`
 // writes it, `scripts/scenario-status.mjs` reads it with that module's own resolver, so the reader
-// cannot answer about a directory the writer never used.
-import { readScenarioStatus, scenarioStatusDirectory } from "./scenario-status.mjs";
+// cannot answer about a directory the writer never used. The VARIABLE's name comes from the same
+// module, so the value this file hands its child and the value the writer records cannot be spelled
+// two different ways.
+import { readScenarioStatus, scenarioStatusDirectory, SCENARIO_INVOCATION_VARIABLE } from "./scenario-status.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -122,19 +125,28 @@ export const COMMANDS = Object.freeze([
     // directory and this file READS it: 1 when the runner ran and failed, 2 when the pair's
     // `scenarios/` refused before anything was measured, and 1 — never 2 — when the record itself
     // cannot be read, because «I could not look» is never «you typed it wrong».
+    //
+    // THE RECORD IS ALSO TIED TO THE INVOCATION THAT MUST PRODUCE IT. A record on disk is not
+    // automatically this run's: the recipe clears it and then runs the lane, and the CLEAR can fail
+    // (an artifact directory nobody may write into) — `make` stops at that line and the lane never
+    // runs. So `main()` generates a fresh opaque value per `scenario` invocation, hands it to the
+    // child as `TESTENV_SCENARIO_INVOCATION`, and {@link laneExit} answers with the
+    // could-not-determine branch for any record carrying a different value. Otherwise a stale GREEN
+    // would answer 0 for a run that measured nothing — the same lie this feature removes, inverted.
     summary: "Run the ONE multi-repository scenario against this run's live lane",
     // This verb's codes are no longer the generic recipe pair: a RED run is exit 1 carrying the
     // RUNNER's own number, and the only 2 that is not a typo is the named refusal. So the page states
     // them itself, exactly as `certify`, `citation` and `doctor` do.
     exitCodes: [
       "0  green — the runner exited 0; its report is in the run's artifact directory",
-      "1  the lane RAN and failed: the run's status record carries `lane: RED — the runner exited N`, naming the RUNNER's own code with the report path — never 2, because the invocation was valid. A record that cannot be read answers 1 as well, saying it could not determine the lane's status, because «I could not look» is never «you typed it wrong»",
+      "1  the lane RAN and failed: the run's status record carries `lane: RED — the runner exited N`, naming the RUNNER's own code with the report path — never 2, because the invocation was valid. A record that cannot be read answers 1 as well, saying it could not determine the lane's status, because «I could not look» is never «you typed it wrong» — and so does a record left by a DIFFERENT invocation, which is not this run's outcome at all",
       "2  misuse: an unknown flag or a bad value — or this command's own named refusal, where the pair's `scenarios/` is absent, empty or unlistable and NOTHING was measured",
     ],
     guarantees: [
       "the cases are DISCOVERED IN THE PAIR: `scenarios/lib/lane.mjs` resolves the pair's own `scenarios/` directory through the pair selector (the same selection `up` reads), lists the case files there and runs `node --test` over them, propagating the runner's exit code",
       "it derives every endpoint from `RUN_ID` and the pair's manifest, and hands the child the lane's ABSOLUTE path as `TESTENV_LANE`, so a case in another repository imports the machinery without guessing a relative path",
       "it prints the resolved case directory and the population it read, absolutely, so a run states WHERE it looked",
+      "the run's status record is tied to THIS invocation: the CLI hands the child a fresh opaque value in `TESTENV_SCENARIO_INVOCATION` and the lane writes it into the record, so a record left behind by a different invocation — a run whose artifact directory could not be cleared, or a previous run — is not read as this run's outcome",
       "the runner's own JUnit report is written into the run's artifact directory, red runs included",
       "`--scenario <name>` runs one case and refuses an unknown name (exit 2), naming the directory it looked in, with nothing read from the lane",
     ],
@@ -545,6 +557,28 @@ function makeBin() {
 }
 
 /**
+ * “This command cannot answer.” Exit 1, the sentence that says so, and — when there is one — the
+ * record it read. ONE shape, because the three ways to reach it are one fact: the record that should
+ * have described THIS invocation's lane is not there, not readable, or not this invocation's.
+ *
+ * It never says `misuse`: «I could not look» is not «you typed it wrong», and the invocation may have
+ * been perfectly well formed on all three paths.
+ *
+ * @param {object} err - the stream the sentence is written to
+ * @param {string} reason - one clause, read after "could NOT determine the lane's status —"
+ * @param {string|null} [recordPath] - the record this attempt read, when a path could be named
+ * @returns {number} always 1
+ */
+function couldNotDetermine(err, reason, recordPath = null) {
+  err.write(
+    `\ntestenv: scenario could NOT determine the lane's status — ${reason}.\n` +
+      (recordPath === null ? "" : `  the record it read is ${recordPath}\n`) +
+      "  exit 1: nothing about the lane's outcome is claimed here, and nothing about your invocation either\n",
+  );
+  return 1;
+}
+
+/**
  * `scenario`'s exit code, decided by the record the LANE wrote and never by make's status.
  *
  * The three verdicts are the record's whole point (S5): a run that MEASURED something and failed is a
@@ -553,32 +587,44 @@ function makeBin() {
  * feature exists for as much as the RED one — a record that cannot be read is «I could not look», so
  * it answers 1 with a sentence that says exactly that and never borrows the word `misuse`.
  *
+ * AND THE RECORD MUST BE THIS INVOCATION'S. {@link main} generates `invocation` per `scenario` run
+ * and hands it to the child; a record carrying any other value — including `null`, which is what a
+ * process handed nothing writes — belongs to some OTHER run, and a verdict from another run is not a
+ * result here. The recipe clears the record before running the lane precisely so that this cannot
+ * happen, but that clear is a shell command that can FAIL, and `make` then stops before the lane
+ * starts: without this comparison the CLI would answer for the previous run's record — 0 for a stale
+ * GREEN, or `misuse` for a refusal this run never made.
+ *
  * @param {object} env - the dispatch environment, whose `RUN_ID` (and an absolute
  *   `RUN_ARTIFACTS_PATH`) is what the resolver reads
  * @param {object} err - the stream a refusal is written to
+ * @param {string|null} invocation - the value this invocation handed its child; the only value a
+ *   record may carry to be read as this run's outcome
  * @returns {number} 0, 1 or 2
  */
-function laneExit(env, err) {
+function laneExit(env, err, invocation) {
   let read;
   try {
     read = readScenarioStatus(scenarioStatusDirectory(env));
   } catch (error) {
     // The record's DIRECTORY could not even be named — still "I could not look", and still not the
     // human's typing, so it answers the same 1 with the same shape of sentence.
-    err.write(
-      "\ntestenv: scenario could NOT determine the lane's status — the run's artifact directory could not be derived " +
-        `(${error.message}).\n  exit 1: nothing about the lane's outcome is claimed here, and nothing about your invocation either\n`,
-    );
-    return 1;
+    return couldNotDetermine(err, `the run's artifact directory could not be derived (${error.message})`);
   }
 
   if (!read.ok) {
-    err.write(
-      `\ntestenv: scenario could NOT determine the lane's status — ${read.reason}.\n` +
-        `  the record it read is ${read.path}\n` +
-        "  exit 1: nothing about the lane's outcome is claimed here, and nothing about your invocation either\n",
+    return couldNotDetermine(err, read.reason, read.path);
+  }
+
+  // NOT THIS RUN'S RECORD, so not this run's outcome — whatever verdict it carries. A record with no
+  // invocation at all reads as `null` (see `readScenarioStatus`), and `null` never equals the value
+  // this invocation generated: that is the STALE case, and it is the reason the tie exists.
+  if (typeof invocation !== "string" || invocation === "" || read.record.invocation !== invocation) {
+    return couldNotDetermine(
+      err,
+      "this invocation's record never reached the run's artifact directory, and the one that was found there was written by a DIFFERENT invocation — so it is not this run's outcome",
+      read.path,
     );
-    return 1;
   }
 
   const { verdict, code, report } = read.record;
@@ -643,9 +689,18 @@ export async function main(argv, io = {}) {
     return 0;
   }
 
+  // THE INVOCATION IS GENERATED HERE, once per `main()` call, and for `scenario` ONLY: it is the
+  // value the record must carry to be this run's outcome (see {@link laneExit}), and `certify`'s
+  // sub-make runs the same scenario recipe WITHOUT one — its record then carries `null`, which is a
+  // readable record that describes a run no `scenario` invocation claims. A FRESH env object is
+  // built for the child rather than mutating `plan.env`, so no other verb, and no caller holding that
+  // object, ever sees this value.
+  const invocation = plan.command.name === "scenario" ? randomUUID() : null;
+  const childEnv = invocation === null ? plan.env : { ...plan.env, [SCENARIO_INVOCATION_VARIABLE]: invocation };
+
   let result;
   try {
-    result = await run({ bin: makeBin(), args: ["--no-print-directory", plan.command.target], env: plan.env });
+    result = await run({ bin: makeBin(), args: ["--no-print-directory", plan.command.target], env: childEnv });
   } catch (error) {
     err.write(`testenv: ${plan.command.name} could not run: ${error.message}\n`);
     return 1;
@@ -657,7 +712,7 @@ export async function main(argv, io = {}) {
   // red case from a typo, so this verb — and only this verb — reads the verdict the lane wrote. Every
   // other command keeps the sentence it has always printed, because none of them declares
   // `refusalIsMisuse` and none of them records its outcome anywhere.
-  if (plan.command.name === "scenario") return laneExit(plan.env, err);
+  if (plan.command.name === "scenario") return laneExit(childEnv, err, invocation);
 
   err.write(`\ntestenv: ${plan.command.name} failed — make ${plan.command.target} exited ${result.status}. That is exit 1, not 2: your input was valid and the recipe ran.\n`);
   return 1;

@@ -1083,6 +1083,24 @@ export function artifactDirectory(env = process.env) {
 /** The status record's decided name: ONE file, in the run's own artifact directory. */
 export const SCENARIO_STATUS_FILE = "scenario-status.json";
 
+/**
+ * The variable the CLI hands its child so the record can be tied to the INVOCATION that must produce
+ * it. Spelled ONCE, here, and imported by `scripts/scenario-status.mjs` and `scripts/cli.mjs`: the
+ * writer reads it, the CLI writes it, and two literals would be two names for one thing.
+ *
+ * It exists because a record on disk is not automatically THIS run's verdict. The recipe clears the
+ * record and then runs the lane, and the clear can fail (an artifact directory nobody may write into)
+ * — `make` then stops at that line and the lane never runs. Without this tie, the CLI would read the
+ * PREVIOUS run's record and answer for it: green for a run that measured nothing, or `misuse` for a
+ * refusal this run never made. So the CLI generates a fresh opaque value per invocation, the lane
+ * writes it into the record, and a record carrying any other value (or none) is not an outcome here.
+ *
+ * ABSENT UNDER `certify`, deliberately: `certify` hands no value, its sub-make runs this same recipe,
+ * and the record then carries `null` — which is exactly why the reader must accept a null invocation
+ * as a READABLE record rather than a broken one.
+ */
+export const SCENARIO_INVOCATION_VARIABLE = "TESTENV_SCENARIO_INVOCATION";
+
 /** The verdicts a record may carry — CLOSED, because a caller's 2-versus-1 decision reads it. */
 const SCENARIO_VERDICTS = ["green", "red", "refused"];
 
@@ -1113,10 +1131,17 @@ export function runArtifactsDirectory(env = process.env, pair = undefined) {
  * THE SCHEMA IS CLOSED and every key is always present, `null` included:
  *
  *   {"verdict":"green"|"red"|"refused", "code":<integer|null>, "label":<string|null>,
- *    "report":<repo-relative JUnit path|null>, "reason":<string|null>, "finished":<ISO-8601 UTC>}
+ *    "report":<repo-relative JUnit path|null>, "reason":<string|null>,
+ *    "invocation":<string|null>, "finished":<ISO-8601 UTC>}
  *
  * `code` is the RUNNER'S own exit status, never the caller's normalised 1 and never make's 2; it is
  * `null` for a refusal, which measured nothing.
+ *
+ * `invocation` is {@link SCENARIO_INVOCATION_VARIABLE} as this process received it — the opaque value
+ * the CLI generated for the invocation whose lane this record describes — and `null` when the process
+ * was handed none (under `certify`'s sub-make, which records a run nobody ties to a `scenario`
+ * invocation). The caller compares it: a record from a DIFFERENT invocation is not an outcome here,
+ * whatever verdict it carries, because the run that should have written it never got to.
  *
  * ATOMIC ENOUGH TO BE READ WHILE IT IS WRITTEN: the record is written to a temporary file in the SAME
  * directory and then `rename`d over the target, so a reader sees either the previous record or this
@@ -1133,12 +1158,18 @@ export function writeScenarioStatus(directory, outcome) {
       `${SCENARIO_STATUS_FILE}: '${verdict}' is not a verdict this record can carry (${SCENARIO_VERDICTS.join(", ")})`,
     );
   }
+  // THE TIE TO THIS INVOCATION, read from the process the recipe started: `make` exports its own
+  // environment to every recipe line, so the value the CLI handed the child is the value this process
+  // holds — no flag, no second route for it. Empty counts as absent, so a variable set to "" cannot
+  // make two different invocations look like one.
+  const invocation = (process.env[SCENARIO_INVOCATION_VARIABLE] ?? "").trim();
   const record = {
     verdict,
     code: outcome.code ?? null,
     label: outcome.label ?? null,
     report: outcome.report ?? null,
     reason: outcome.reason ?? null,
+    invocation: invocation === "" ? null : invocation,
     finished: new Date().toISOString(),
   };
   mkdirSync(directory, { recursive: true });

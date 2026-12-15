@@ -22,6 +22,19 @@
  *
  *   node --test scripts/cli-exitcodes.test.mjs
  *
+ * ## The record belongs to ONE invocation, and the stale one is not an outcome
+ *
+ * A record on disk is not automatically THIS run's verdict: the recipe clears it, but the clear can
+ * itself fail (an artifact directory nobody may write into), and then `make` stops BEFORE the lane
+ * runs. A CLI that reads whatever record it finds would answer 0 for a stale GREEN and 2 — with
+ * `misuse` — for a stale REFUSED: a green exit for a run that measured nothing, which is the same
+ * lie this feature removes, pointing the other way. So the CLI hands its child a fresh opaque value
+ * (`TESTENV_SCENARIO_INVOCATION`), the lane writes it into the record, and a record carrying any
+ * OTHER value is not this run's outcome: exit 1, could-not-determine, never `misuse`.
+ *
+ * That is why every record here is planted from inside the `run` spy, using the value the CLI put in
+ * `call.env`: the invocation is generated per `main()` call and is knowable at exactly that moment.
+ *
  * ## Hermetic, and honest about what it does NOT cover
  *
  * Every fixture is a directory under `mkdtempSync(tmpdir())`, removed in `after`: no docker, no
@@ -62,6 +75,16 @@ const RECORD = "scenario-status.json";
  */
 const MAKE_STATUS = 2;
 
+/**
+ * The variable the CLI hands its child so the record can be tied to THIS invocation. Spelled as a
+ * LITERAL because it is a contract: the CLI writes it, `scenarios/lib/lane.mjs` reads it, and a test
+ * that imported either constant could not notice one of the two renaming it.
+ */
+const INVOCATION = "TESTENV_SCENARIO_INVOCATION";
+
+/** The invocation a record left behind by a PREVIOUS run carries — necessarily not this one's. */
+const STALE_INVOCATION = "4d0f9e6b-3a11-4f7b-9c1d-8b2f6a5e0c31";
+
 /** A directory this file may write a record into — inside the scratch root, never the checkout. */
 function scratch(name) {
   const directory = path.join(ROOT, name);
@@ -72,8 +95,12 @@ function scratch(name) {
 /**
  * The CLI driven through its own `main()`, with the child, the streams and the environment injected.
  * Nothing is spawned, so an exit code here is the CLI's decision and not a process's.
+ *
+ * `plant` runs INSIDE the child, and that is the only honest moment to write a record: the CLI
+ * generates the invocation per `main()` call and hands it over in `call.env`, so a record planted
+ * before `main()` could only guess it. A case that wants a STALE record plants a different value.
  */
-function harness(status = MAKE_STATUS) {
+function harness(status = MAKE_STATUS, plant = undefined) {
   const out = [];
   const err = [];
   const calls = [];
@@ -87,10 +114,16 @@ function harness(status = MAKE_STATUS) {
       env,
       run: (call) => {
         calls.push(call);
+        if (plant !== undefined) plant(call);
         return { status };
       },
     }),
   };
+}
+
+/** The invocation the CLI handed this child, as the child itself would see it. */
+function invocationOf(call) {
+  return call.env?.[INVOCATION];
 }
 
 /**
@@ -121,8 +154,10 @@ const REPORT = "artifacts/testenv-r1-7/20260102T030405Z/scenario-the-case-junit.
 
 test("S1: a RED lane exits 1, names the runner's own code and the report, and never says 'misuse'", async () => {
   const directory = scratch("red");
-  record(directory, { verdict: "red", code: 3, label: "the-case", report: REPORT });
-  const h = harness();
+  // The record THIS invocation's lane wrote: it carries the invocation the CLI handed the child.
+  const h = harness(MAKE_STATUS, (call) =>
+    record(directory, { verdict: "red", code: 3, label: "the-case", report: REPORT, invocation: invocationOf(call) }),
+  );
 
   const code = await main(["scenario"], h.io({ RUN_ARTIFACTS_PATH: directory }));
   const stderr = h.err.join("");
@@ -143,8 +178,9 @@ test("S1: a nonzero make status with a record whose code is 0 is NOT silently re
   // The record's verdict and code are the only facts read. A `red` verdict is 1 whatever the number
   // beside it says — and the number is printed as recorded, never replaced by one that reads better.
   const directory = scratch("red-zero");
-  record(directory, { verdict: "red", code: 0, label: "the-case", report: REPORT });
-  const h = harness();
+  const h = harness(MAKE_STATUS, (call) =>
+    record(directory, { verdict: "red", code: 0, label: "the-case", report: REPORT, invocation: invocationOf(call) }),
+  );
 
   const code = await main(["scenario"], h.io({ RUN_ARTIFACTS_PATH: directory }));
   const stderr = h.err.join("");
@@ -160,8 +196,9 @@ test("S1: a nonzero make status with a record whose code is 0 is NOT silently re
 
 test("S1: a GREEN record exits 0", async () => {
   const directory = scratch("green");
-  record(directory, { verdict: "green", code: 0, label: "all", report: REPORT });
-  const h = harness();
+  const h = harness(MAKE_STATUS, (call) =>
+    record(directory, { verdict: "green", code: 0, label: "all", report: REPORT, invocation: invocationOf(call) }),
+  );
 
   const code = await main(["scenario"], h.io({ RUN_ARTIFACTS_PATH: directory }));
 
@@ -170,8 +207,16 @@ test("S1: a GREEN record exits 0", async () => {
 
 test("S5-style PRESERVE: a REFUSED record keeps exit 2 and its sentence BYTE FOR BYTE", async () => {
   const directory = scratch("refused");
-  record(directory, { verdict: "refused", code: null, label: "nope", report: null, reason: 'there is no case "nope"' });
-  const h = harness();
+  const h = harness(MAKE_STATUS, (call) =>
+    record(directory, {
+      verdict: "refused",
+      code: null,
+      label: "nope",
+      report: null,
+      reason: 'there is no case "nope"',
+      invocation: invocationOf(call),
+    }),
+  );
 
   const code = await main(["scenario"], h.io({ RUN_ARTIFACTS_PATH: directory }));
 
@@ -222,8 +267,10 @@ test("S4: a record that is NOT JSON exits 1, and says so", async () => {
 
 test("S4: a record with an UNKNOWN verdict exits 1 rather than being guessed at", async () => {
   const directory = scratch("unknown-verdict");
-  const target = record(directory, { verdict: "passed", code: 0, label: "all" });
-  const h = harness();
+  const target = path.join(directory, RECORD);
+  const h = harness(MAKE_STATUS, (call) =>
+    record(directory, { verdict: "passed", code: 0, label: "all", invocation: invocationOf(call) }),
+  );
 
   const code = await main(["scenario"], h.io({ RUN_ARTIFACTS_PATH: directory }));
 
@@ -234,12 +281,164 @@ test("S4: a record MISSING a decided key exits 1 rather than being read as green
   const directory = scratch("missing-key");
   const target = path.join(directory, RECORD);
   // A record without `code`: half a record is not a weaker record, it is one nobody can read.
-  writeFileSync(target, `${JSON.stringify({ verdict: "red", label: "all", report: REPORT, reason: null, finished: "2026-01-02T03:04:05.000Z" })}\n`, "utf8");
-  const h = harness();
+  const h = harness(MAKE_STATUS, (call) =>
+    writeFileSync(
+      target,
+      `${JSON.stringify({ verdict: "red", label: "all", report: REPORT, reason: null, finished: "2026-01-02T03:04:05.000Z", invocation: invocationOf(call) })}\n`,
+      "utf8",
+    ),
+  );
 
   const code = await main(["scenario"], h.io({ RUN_ARTIFACTS_PATH: directory }));
 
   assertCouldNotDetermine(code, h.out, h.err, target, "missing key");
+});
+
+// ---------------------------------------------------------------------------------------
+// S4/S1/S5 — a record left by a PREVIOUS invocation is NOT this run's outcome
+// ---------------------------------------------------------------------------------------
+//
+// The recipe clears the record and then runs the lane. The clear CAN fail — an artifact directory
+// nobody may write into — and then `make` stops at that line and the lane never runs. The record the
+// CLI would find is the one a previous run left, and answering for it is the same lie this feature
+// removes, pointing the other way: a GREEN exit for a run that measured nothing, or `misuse` over a
+// refusal that this run never made.
+
+test("S4: a GREEN record left by a PREVIOUS invocation does not answer 0", async () => {
+  const directory = scratch("stale-green");
+  // The lane never ran: the record is a previous run's, so it carries a DIFFERENT invocation.
+  const h = harness(MAKE_STATUS, () =>
+    record(directory, { verdict: "green", code: 0, label: "all", report: REPORT, invocation: STALE_INVOCATION }),
+  );
+
+  const code = await main(["scenario"], h.io({ RUN_ARTIFACTS_PATH: directory }));
+
+  // The whole point: 1 and could-not-determine, NOT the 0 the stale record claims.
+  assertCouldNotDetermine(code, h.out, h.err, path.join(directory, RECORD), "stale green");
+  assert.notEqual(code, 0, "a stale GREEN answered 0: a run that measured nothing must never read as green");
+});
+
+test("S5/S4: a REFUSED record left by a PREVIOUS invocation never prints 'misuse'", async () => {
+  const directory = scratch("stale-refused");
+  const h = harness(MAKE_STATUS, () =>
+    record(directory, {
+      verdict: "refused",
+      code: null,
+      label: "nope",
+      report: null,
+      reason: 'there is no case "nope"',
+      invocation: STALE_INVOCATION,
+    }),
+  );
+
+  const code = await main(["scenario"], h.io({ RUN_ARTIFACTS_PATH: directory }));
+  const stderr = h.err.join("");
+
+  assert.doesNotMatch(
+    stderr,
+    /misuse/,
+    `a refusal this run never made is not this run's misuse: the stale sentence was printed over it:\n${stderr}`,
+  );
+  assert.equal(code, 1, `a stale refusal is not this run's refusal, so it is exit 1 (never 2), not ${code}: ${stderr}`);
+  assert.match(stderr, /could not determine the lane's status/i, `stderr does not say the status could not be determined:\n${stderr}`);
+  assert.ok(stderr.includes(path.join(directory, RECORD)), `stderr does not name the record it read:\n${stderr}`);
+  assert.equal(h.out.join(""), "", "nothing was measured, so nothing is written to stdout");
+});
+
+// THE TWO RECORDS THAT EXIST IN THE WILD, and neither is a previous invocation's with a value: the
+// file written BEFORE the tie existed (no `invocation` key at all — one is sitting in the run's
+// artifact directory today) and the file `certify`'s sub-make writes (the key, carrying `null`,
+// because no `scenario` invocation handed that process anything). Both must read as readable records
+// that are NOT this run's outcome, which is why neither may answer 0 and neither may say `misuse`.
+
+test("S4: a record with NO invocation key (the pre-tie shape) is not this run's outcome", async () => {
+  const directory = scratch("pre-tie");
+  const target = path.join(directory, RECORD);
+  // Written by hand and planted from inside the spy: the pre-tie writer had no key to write, so a
+  // record built by this file's `record()` helper would not be the shape under test.
+  const h = harness(MAKE_STATUS, () =>
+    writeFileSync(
+      target,
+      `${JSON.stringify({
+        verdict: "green",
+        code: 0,
+        label: "frontend-ingest-agrees-with-backend",
+        report: REPORT,
+        reason: null,
+        finished: "2026-01-02T03:04:05.000Z",
+      })}\n`,
+      "utf8",
+    ),
+  );
+
+  const code = await main(["scenario"], h.io({ RUN_ARTIFACTS_PATH: directory }));
+
+  // 1 and could-not-determine, never the 0 this older GREEN claims: its key is absent, which reads as
+  // `null` (see `readScenarioStatus`), and `null` never equals the value this invocation generated.
+  assertCouldNotDetermine(code, h.out, h.err, target, "pre-tie shape, no invocation key");
+  assert.notEqual(code, 0, "a pre-tie GREEN answered 0: a record that predates the tie describes an older run");
+});
+
+test("S4/S2: a record carrying invocation: null (certify's sub-make shape) is not a scenario invocation's outcome", async () => {
+  const directory = scratch("certify-null");
+  // The key IS there and carries `null`: that is a DECIDED value, not a missing one, and it is what
+  // the writer records when the CLI handed the process no invocation — `certify`'s sub-make, whose
+  // record describes a run no `scenario` invocation claims.
+  const h = harness(MAKE_STATUS, () =>
+    record(directory, { verdict: "green", code: 0, label: "all", report: REPORT, invocation: null }),
+  );
+
+  const code = await main(["scenario"], h.io({ RUN_ARTIFACTS_PATH: directory }));
+
+  assertCouldNotDetermine(code, h.out, h.err, path.join(directory, RECORD), "certify's null invocation");
+  assert.notEqual(code, 0, "a record written under `certify` answered 0 for a `scenario` invocation");
+});
+
+test("S1/S2: the invocation is opaque, fresh per invocation, and handed to `scenario` ONLY", async () => {
+  const directory = scratch("invocation");
+  const first = harness(MAKE_STATUS, (call) =>
+    record(directory, { verdict: "red", code: 3, label: "all", report: REPORT, invocation: invocationOf(call) }),
+  );
+  const second = harness(MAKE_STATUS, (call) =>
+    record(directory, { verdict: "red", code: 3, label: "all", report: REPORT, invocation: invocationOf(call) }),
+  );
+
+  assert.equal(await main(["scenario"], first.io({ RUN_ARTIFACTS_PATH: directory })), 1, first.err.join(""));
+  assert.equal(await main(["scenario"], second.io({ RUN_ARTIFACTS_PATH: directory })), 1, second.err.join(""));
+
+  const one = invocationOf(first.calls[0]);
+  const two = invocationOf(second.calls[0]);
+
+  // A MATCHING record maps exactly as T3 specified: the fresh value is what made the two runs above
+  // answer 1 with the lane's own sentence rather than the could-not-determine branch.
+  assert.match(first.err.join(""), /lane: RED — the runner exited 3/, `a record carrying THIS invocation did not map:\n${first.err.join("")}`);
+
+  assert.equal(typeof one, "string", `the CLI handed its child no invocation (${JSON.stringify(one)})`);
+  assert.ok(one.length >= 16, `the invocation is not an opaque value but '${one}'`);
+  assert.notEqual(one, two, "two invocations were handed the SAME value, so a previous run's record could answer for this one");
+  // NOT PRINTED: the value is the record's tie to this process, and a human who could read it in the
+  // output could also type it into a record.
+  assert.ok(!first.out.join("").includes(one) && !first.err.join("").includes(one), "the CLI printed the invocation it handed its child");
+
+  // THE EXCLUSION, proved with the case it must exclude AND the case it must not (skill Rule 11):
+  // every other verb must hand NOTHING, because `certify`'s sub-make runs the very same scenario
+  // recipe, and an invocation there would make its record look like a `scenario` invocation's.
+  for (const [argv, name] of [
+    [["up"], "up"],
+    [["down"], "down"],
+    [["certify", "--feature", "invocation-proof"], "certify"],
+    [["citation", "--certificate", "artifacts/invocation-proof/certificate.json"], "citation"],
+    [["doctor"], "doctor"],
+  ]) {
+    const h = harness(0);
+    await main(argv, h.io());
+    assert.equal(h.calls.length, 1, `\`${name}\` started ${h.calls.length} children instead of one`);
+    assert.equal(
+      Object.hasOwn(h.calls[0].env, INVOCATION),
+      false,
+      `\`${name}\` handed its child ${INVOCATION}: only \`scenario\`'s record is tied to an invocation, and \`certify\`'s sub-make runs that same recipe`,
+    );
+  }
 });
 
 // ---------------------------------------------------------------------------------------
