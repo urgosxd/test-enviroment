@@ -22,11 +22,11 @@ S7. **RETURN**: branch head, `git log --oneline main..HEAD`, `git show --stat`, 
 
 | ID | Spec | Route | Risk | Status | Commit | Evidence |
 | --- | --- | --- | --- | --- | --- | --- |
-| T1 | S1, S3 | gentle-ai-worker | item 3 | done | pending close-out | `node --test scripts/certify.test.mjs` RED 1 then GREEN 0 (69/69); new test `S3/D3: no \`notCovered\` entry again asserts that no browser ran, and the \`browser-flow\` id never returns` (scripts/certify.test.mjs:2204); `NOT_COVERED` index 2 is `case-report-is-the-authority` (scripts/certify.mjs:294-299) |
-| T2 | S2 | gentle-ai-worker | none | pending | verification-only | — |
-| T3 | S4 | gentle-ai-worker | none | pending | pending close-out | — |
-| T4 | S5 | gentle-ai-worker + gentle-ai-verify | none | pending | verification-only | — |
-| T5 | S6, S7 | gentle-ai-verify + gentle-ai-worker | none | pending | pending close-out | — |
+| T1 | S1, S3 | gentle-ai-worker | item 3 | done | `527bd2a0b4bacee9495649ce12161e4ba4abeab2` | `node --test scripts/certify.test.mjs` exit 0, 69/69; D3 RED at base cea1660 exit 1, 69 tests / 67 pass / 2 fail (new S3/D3 test at :2204 + id-order pin at :1708) |
+| T2 | S2 | gentle-ai-worker | none | done | verification-only (no core commit; verified head `527bd2a0b4bacee9495649ce12161e4ba4abeab2`) | live browser case in scratch pair `/tmp/testenv-scratch-B20Feu/llmwiki-agentdoc/scenarios/browser-frontend-renders-a-page.test.mjs`; `./bin/testenv scenario --run-id brcase1 --scenario browser-frontend-renders-a-page` exit 0; JUnit line `<testcase name="a real Chromium renders the frontend the run derived, and its screenshot and trace land in the run's artifact directory" .../>`; env var `RUN_ARTIFACTS_PATH`; png+trace in `artifacts/testenv-brcase1-43/20261215T213712Z/`; existing case 3/3 |
+| T3 | S4 | gentle-ai-worker | none | done | pair repository `956811b5406eb209424fc18000bb3b47de86ed14` | reference pair AGENTS.md:121-131, 11-line section citing `RUN_ARTIFACTS_PATH` at `scripts/run-profile.sh:28`, `scenarios/lib/lane.mjs:1240` and `:1067`, derived URL `scenarios/lib/lane.mjs:343` from `scripts/run-profile.mjs:240`; citations verified |
+| T4 | S5 | gentle-ai-worker + gentle-ai-verify | none | done | verification-only (no core commit; verified head `527bd2a0b4bacee9495649ce12161e4ba4abeab2`; pair evidence commit `f29cb464ec8492e4cb4706b216f5db8c9bb98e5e`) | `certify --run-id browserproof --feature browser-case-is-a-case` exit 0 CERTIFIED mode committed publishable true, record sha256 `ca2db26036f316038c04928cb250983bc70e3e30bed483630b67326bf84a3755`, notCovered no `browser-flow` / no "no browser ran" / `case-report-is-the-authority` present; `citation` exit 0 `citation: CITABLE`; existing pair case 3/3; six-verb `--help` sha256 7/7 identical; four-repo status |
+| T5 | S6, S7 | gentle-ai-verify + gentle-ai-worker | none | done | this commit | independent whole-feature verifier verdict (S1-S5 MET; S6 one unmet constraint: llm-wiki-compiler at 3eecde69 main not d5173379 detached, pre-existing before feature commits, products untouched; S7 this pack) + close-out log below |
 
 ## Log
 
@@ -64,3 +64,17 @@ L2 (T1 closure — S1, S3; slice: core `notCovered` + its pinning test, Commit: 
   - GREEN (after the edit): `node --test scripts/certify.test.mjs` → exit 0, 69 tests / 69 pass / 0 fail.
   - The existing literal id-order test (`scripts/certify.test.mjs:1708`) pins `"case-report-is-the-authority"` at index 2 inside the same complete `deepEqual` (not weakened).
 - Convention: skills loaded — `/home/urgosxd/.pi/agent/skills/testenv-cli/SKILL.md` and `/home/urgosxd/.pi/agent/npm/node_modules/gentle-pi/skills/work-unit-commits/SKILL.md`. Entry fixed: id `case-report-is-the-authority`, text `which cases ran and their verdict — the attached report is the authority on both, and nothing in this certificate inspects which technology a case used`.
+
+L3 (T5 close-out — S6, S7; independent verification + return packet, Commit: this commit):
+
+- **Independent verifier verdict per `S#`**: S1 MET, S2 MET, S3 MET, S4 MET, S5 MET, S6 UNMET on one pre-existing constraint (llm-wiki-compiler clean @3eecde69 on main, moved to main at 2026-12-15 15:28:45 before the feature's first commit; expected d5173379 detached; AgentDocumentor clean @eb5a430c on main; nothing in the products was written by this feature), S7 = this close-out/return packet.
+- **FAILED**: none. **SKIPPED**: live scenario re-run inside the independent verification (verdict read from the writer's JUnit artifacts instead). **UNPROVEN from the repository**: the process constraints `./bin/testenv only`, `never make`, `install nothing`; the full core suite beyond `scripts/certify.test.mjs`.
+- **Residuals**:
+  - (a) a record's `tool.commit` must EQUAL core HEAD, so the close-out commit moves HEAD past `527bd2a` and the record is RE-CERTIFIED at this close-out head immediately after this commit (`--replace`; same feature dir, pair evidence committed after) — the delivered record names this head.
+  - (b) stale wording left untouched by design: core `AGENTS.md:93-95` ("a browser flow") and `scripts/cli.mjs:203,294` (`--help` must stay byte-identical, proven by sha256); the `testenv-cli` `SKILL.md` still repeats the old limit.
+  - (c) the scratch T2 case resolves Playwright from the host path `/home/urgosxd/Desktop/js/ERP/front/package.json` (host-only, not portable, not committed).
+  - (d) the lane composes its JUnit stamp before spawning, so a child's `artifactDirectory()` can cross a UTC-second boundary (JUnit `213711Z`, png/trace `213712Z`, both inside `artifacts/testenv-brcase1-43/`).
+  - (e) T3 citation precision advisory: `lane.mjs:1240` is the env spread inside `runnerEnvironment()` (`:1239`; spawn env at `:1411`) — accurate in substance.
+- **Env variable measured and handed to the case child**: `RUN_ARTIFACTS_PATH` (exported `scripts/run-profile.sh:28`; inherited `scenarios/lib/lane.mjs:1240`; accessor `artifactDirectory()` `scenarios/lib/lane.mjs:1067`; `run-profile.mjs:263` defines it).
+- **Branch commits so far on `main..HEAD`**: `527bd2a` (T1 core) and this close-out commit (T5).
+- **Next**: at this close-out head, `certify --run-id <new> --feature browser-case-is-a-case --replace` and `citation` are run next, and the delivered record + pair evidence commit are reported in the Lead's return packet.
