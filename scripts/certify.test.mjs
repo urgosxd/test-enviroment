@@ -1705,7 +1705,7 @@ test("S2/T2(h): `notCovered` carries `image-id` exactly once, after every existi
   // must still mean the same sentence, and the new entry must not displace any of them.
   assert.deepEqual(
     NOT_COVERED.map((entry) => entry.id),
-    ["component-suites", "contracts", "browser-flow", "real-vendor", "untracked-contents", "three-trees", "image-id"],
+    ["component-suites", "contracts", "case-report-is-the-authority", "real-vendor", "untracked-contents", "three-trees", "image-id"],
     "every existing id keeps its place, and the new one is appended",
   );
   const entry = NOT_COVERED.filter((item) => item.id === "image-id");
@@ -2199,4 +2199,48 @@ test("S3/T3(f): a build service whose rendered ref carries no stamp of this run 
     /every declared component's image carries the stamp of the bytes this phase resolved/,
     "the phase still certifies every component it DID measure",
   );
+});
+
+test("S3/D3: no `notCovered` entry again asserts that no browser ran, and the `browser-flow` id never returns", (t) => {
+  // THE SENTENCE THIS PINS: a browser case is a CASE — the lane already runs `node:test` files and
+  // Playwright is a Node library, so a pair's case may launch Chromium itself. The record's static
+  // claim that "no browser ran" was therefore a FALSE STATEMENT inside a certificate, and the id that
+  // carried it must not come back.
+  const DENIES_A_BROWSER = /no browser\s+(ran|run|runs)\b/i;
+
+  assert.equal(
+    NOT_COVERED.some((entry) => entry.id === "browser-flow"),
+    false,
+    `the browser-flow id is GONE from NOT_COVERED: ${JSON.stringify(NOT_COVERED.map((entry) => entry.id))}`,
+  );
+  for (const entry of NOT_COVERED) {
+    assert.equal(DENIES_A_BROWSER.test(entry.text), false, `no entry may assert that no browser ran: ${entry.id}: ${entry.text}`);
+  }
+
+  // THE REPLACEMENT: one entry saying what the certificate CAN keep — the attached report is the
+  // authority on which cases ran and their verdict — and nothing in it inspects a case's technology.
+  const replacement = NOT_COVERED.filter((entry) => entry.id === "case-report-is-the-authority");
+  assert.equal(replacement.length, 1, "the new id is carried exactly once");
+  assert.match(replacement[0].text, /attached report is the authority/i, "it names the attached report as the authority");
+  assert.match(replacement[0].text, /which cases ran and their verdict/i, "on which cases ran and their verdict");
+  assert.match(replacement[0].text, /inspects which technology a case used/i, "and says nothing inspects a case's technology");
+
+  // AND THE SAME ABSENCE IN WHAT A HUMAN READS, not only in the module: the composed record's list and
+  // the `certificate.txt` page beside it deny a browser nowhere.
+  const pair = scratchPair(t);
+  const recorded = call(["record", "--scenario-exit", "0"], io(pair, CLEAN(), { env: { CERTIFY_FEATURE: "two-agents" } }));
+  assert.equal(recorded.code, 0, recorded.err);
+  const record = recordAt(pair, "two-agents");
+  assert.equal(record.notCovered.some((entry) => entry.id === "browser-flow"), false, "the record carries no browser-flow entry");
+  for (const entry of record.notCovered) {
+    assert.equal(DENIES_A_BROWSER.test(entry.text), false, `the record may not assert that no browser ran: ${entry.id}: ${entry.text}`);
+  }
+  assert.equal(
+    record.notCovered.filter((entry) => entry.id === "case-report-is-the-authority").length,
+    1,
+    "the record carries the replacement exactly once",
+  );
+  const page = readFileSync(path.join(pair, "evidence", "two-agents", "certificate.txt"), "utf8");
+  assert.equal(DENIES_A_BROWSER.test(page), false, "certificate.txt denies a browser nowhere");
+  assert.match(page, /case-report-is-the-authority: .*attached report is the authority/i, "and prints the replacement's sentence");
 });

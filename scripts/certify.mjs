@@ -292,8 +292,11 @@ export const NOT_COVERED = Object.freeze([
     text: "the components' contracts (the MCP tool set, the env contract, the Stack API) — nothing here compares a declaration with what is actually served",
   },
   {
-    id: "browser-flow",
-    text: "a browser flow end to end — no browser ran; the one scenario talks to the lane over HTTP",
+    // A BROWSER CASE IS A CASE: the lane runs `node:test` files and Playwright is a Node library, so a
+    // pair's case may launch Chromium itself — a static claim that "no browser ran" would be a false
+    // statement inside a certificate. What the certificate CAN keep is the report as the authority.
+    id: "case-report-is-the-authority",
+    text: "which cases ran and their verdict — the attached report is the authority on both, and nothing in this certificate inspects which technology a case used",
   },
   {
     id: "real-vendor",
