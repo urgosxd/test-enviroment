@@ -17,11 +17,19 @@
  *   reads stamps, and no target and no verb can read stamps alone. Proven the same way, from the
  *   Makefile's own recipe, because a `certify` that does NOT call `up` cannot be expressed on this
  *   surface at all — so the surface is what has to be pinned.
+ * DOWN SENTENCE — the `down` recipe's report names the volumes THIS pair's derivation produced, for
+ *   any pair, and degrades honestly when the list is empty. It spelled two reference-pair variable
+ *   names, so a second pair's report printed `(, )`: the volumes WERE kept, and the sentence that
+ *   says which ones was broken. Proven by driving the REAL recipe on throwaway synthetic pairs, in
+ *   `mkdtempSync(os.tmpdir())`, so nothing is written inside the checkout.
  *
- * Read-only: these cases open the tracked files and the command table, and write nothing.
+ * Read-only in the checkout: these cases open the tracked files and the command table; the `down`
+ * cases build and remove their own scratch pairs outside it.
  */
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -311,6 +319,227 @@ test("S8/S4/D7: `up` derives its plan in the recipe, and guards each build-decla
     recipe,
     /db-llmwiki|provider-stub|migrate-llmwiki|postgres-agentdoc|llmwiki|agentdoc/,
     `${CLEAN}: the \`up\` recipe spells a reference-pair service or product name — WHAT it starts belongs to the pair's manifest and WHICH exist belongs to the render`,
+  );
+});
+
+// ---------------------------------------------------------------------------------------
+// THE `down` SENTENCE — the volumes it names are THIS pair's, derived, and never a literal
+// ---------------------------------------------------------------------------------------
+
+/** The two reference-pair volume VARIABLES: a name only one pair has, so it is spelled nowhere here. */
+const REFERENCE_VOLUME_VARS = /\bRUN_VOLUME_(LLMWIKI|AGENTDOC)\b/;
+
+const gitIn = (args, cwd) =>
+  execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+
+function writeInto(root, relative, content) {
+  const file = path.join(root, relative);
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, content);
+}
+
+/** The descriptor `scripts/pack.mjs` requires: the three classes and the seven roles. */
+function fixturePackYaml() {
+  return `version: 1
+root: .
+classes:
+  - class: stack
+    doctrine: "the files compose renders"
+    shape: "One compose file, one include, two env files and one stub directory."
+    paths:
+      - path: docker-compose.test.yml
+        role: compose-file
+      - path: compose/
+        role: compose-dir
+      - path: .env.test.backend
+        role: env-backend
+      - path: .env.test.frontend
+        role: env-frontend
+      - path: stubs/
+        role: stubs-dir
+  - class: boundary
+    doctrine: "the API a case calls"
+    shape: "One document."
+    paths:
+      - path: contracts/stack-api.json
+        role: stack-api
+  - class: closing
+    doctrine: "what is built"
+    shape: "One manifest."
+    paths:
+      - path: repositories/manifest.yaml
+        role: manifest
+`;
+}
+
+/**
+ * A throwaway synthetic pair whose manifest declares THE VOLUME KEYS THIS CASE ASKS FOR.
+ *
+ * The `down` sentence is the subject, so the volume variable names are the fixture's: a pair built
+ * with `RUN_VOLUME_ALPHA`/`RUN_VOLUME_ALPHAFE` can only be answered by a recipe that reads the
+ * derivation, and one built with the reference pair's own two keys pins the sentence the reference
+ * pair printed before this change, byte for byte, without reading that pair off this host.
+ *
+ * Its own scratch directory, removed in teardown; nothing is written inside the checkout.
+ */
+function buildVolumePair(t, { backendKey, backendVolume, frontendKey, frontendVolume }) {
+  const base = mkdtempSync(path.join(os.tmpdir(), "down-sentence-case-"));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+
+  const pairRoot = path.join(base, "pair");
+  writeInto(pairRoot, "pack.yaml", fixturePackYaml());
+  writeInto(pairRoot, "docker-compose.test.yml", "name: fixture\n");
+  writeInto(pairRoot, "compose/backend.include.yml", "services: {}\n");
+  writeInto(pairRoot, ".env.test.backend", "DATABASE_URL=postgres://fixture\n");
+  writeInto(pairRoot, ".env.test.frontend", "DATABASE_URL=postgres://fixture_fe\n");
+  writeInto(pairRoot, "stubs/provider/cassette.json", "{}\n");
+  writeInto(pairRoot, "contracts/stack-api.json", "{}\n");
+  writeInto(
+    pairRoot,
+    "repositories/manifest.yaml",
+    `version: 1
+lane: [fixture-db, fixture-api, fixture-worker]
+collector: [fixture-db, fixture-api, fixture-worker]
+
+components:
+  backend:
+    path: ${path.join(base, "components", "backend")}
+    ref: fixture
+    service: fixture-api
+    database_service: fixture-db
+    database: fixture
+    suite_database: fixture_suite
+    data_volume: ${backendVolume}
+    volume_key: ${backendKey}
+    port_env: FIXTURE_PORT
+    port_from: RUN_BACKEND_PORT
+    database_url_keys: [DATABASE_URL]
+
+  frontend:
+    path: ${path.join(base, "components", "frontend")}
+    ref: fixture
+    service: fixture-worker
+    web_service: fixture-web
+    database_service: fixture-fe-db
+    database: fixture_fe
+    data_volume: ${frontendVolume}
+    volume_key: ${frontendKey}
+    port_env: FIXTURE_WEB_PORT
+    port_from: RUN_WEB_PORT
+    database_url_keys: [DATABASE_URL]
+`,
+  );
+  // `pack.yaml` is verified against the pair's OWN git index, so the fixture is a real repository.
+  gitIn(["init", "-q"], pairRoot);
+  gitIn(["-c", "user.email=case@example.com", "-c", "user.name=case", "add", "-A"], pairRoot);
+  gitIn(["-c", "user.email=case@example.com", "-c", "user.name=case", "commit", "-q", "-m", "a synthetic pair"], pairRoot);
+
+  return pairRoot;
+}
+
+/**
+ * THE `down` RECIPE, DRIVEN AS A HUMAN DRIVES IT, and the sentence it would PRINT.
+ *
+ * `make -n down` expands the recipe with the real derivation and runs no compose act at all (the
+ * assignment PREDICTS: `down` against a real pair would disturb a live stack); the message line it
+ * prints is then RUN by bash, so what is asserted is the sentence a human reads and the exit status
+ * of the command that writes it — not a paraphrase of the Makefile's text.
+ */
+function downSentence(pairRoot, overrides = {}) {
+  const args = ["-n", "down", ...Object.entries(overrides).map(([key, value]) => `${key}=${value}`)];
+  const dry = spawnSync("make", args, {
+    cwd: ROOT,
+    encoding: "utf8",
+    env: { ...process.env, TESTENV_PACK: pairRoot, RUN_ID: "default" },
+  });
+  assert.equal(dry.status, 0, `\`make -n down\` must expand the recipe: exit ${dry.status}\n${dry.stderr}`);
+
+  const lines = dry.stdout.split("\n");
+  assert.ok(
+    lines.some((line) => line.includes("compose.sh down --remove-orphans")),
+    `the \`down\` recipe must still remove the containers and the network — the act is what \`down\` IS, and naming the volumes is only its report:\n${dry.stdout}`,
+  );
+  const messageLine = lines.filter((line) => line.startsWith('echo "down:')).at(-1);
+  assert.ok(messageLine !== undefined, `the \`down\` recipe printed no report sentence at all:\n${dry.stdout}`);
+
+  const printed = spawnSync("bash", ["-c", messageLine], { encoding: "utf8" });
+  return { status: printed.status, sentence: printed.stdout, expansion: dry.stdout };
+}
+
+/**
+ * DOWN SENTENCE: the volumes the report names are THIS pair's derivation, for any pair.
+ *
+ * The defect: the recipe interpolated the two reference-pair variable names, which a second pair's
+ * profile does not carry — so `down` reported `volumes kept (, )` on a pair whose volumes WERE kept.
+ * Four rules, and each one is a thing a consumer of that line reads:
+ *
+ *   1. no reference-pair volume variable is spelled in the Makefile at all, in the recipe or in the
+ *      export list: a name spelled here is a name only one pair has;
+ *   2. a pair with different volume keys gets ITS OWN volume names, in the order the derivation
+ *      produced them;
+ *   3. the reference-shaped pair gets the SAME sentence, byte for byte, that the reference pair
+ *      printed before this change — no consumer of that line loses information;
+ *   4. an empty volume list degrades honestly, prints no empty parentheses, and does not make the
+ *      recipe fail: `down`'s act is removing the containers and the network.
+ */
+test("DOWN SENTENCE: `down` names the volumes THIS pair's derivation produced, and degrades honestly when there are none", (t) => {
+  const makefile = read("Makefile");
+  assert.doesNotMatch(
+    makefile,
+    REFERENCE_VOLUME_VARS,
+    "the Makefile spells a reference-pair volume variable: the `down` report and the profile export must read the volumes THIS pair's derivation produced, never a name only the reference pair has",
+  );
+
+  // (2) A SECOND PAIR: its own volume keys, its own names, in the derivation's order.
+  const alpha = buildVolumePair(t, {
+    backendKey: "RUN_VOLUME_ALPHA",
+    backendVolume: "alpha-data",
+    frontendKey: "RUN_VOLUME_ALPHAFE",
+    frontendVolume: "alpha-fe-data",
+  });
+  const alphaSentence = downSentence(alpha);
+  assert.equal(
+    alphaSentence.status,
+    0,
+    "the `down` report must be a command that succeeds: naming the volumes is the report, and it must never make the recipe fail",
+  );
+  assert.equal(
+    alphaSentence.sentence,
+    "down: containers and network of 'testenv' removed, volumes kept (testenv_alpha-data, testenv_alpha-fe-data)\n",
+    `a pair whose components declare RUN_VOLUME_ALPHA/RUN_VOLUME_ALPHAFE must be told ITS OWN volumes, in the order the derivation produced them (got: ${JSON.stringify(alphaSentence.sentence)})`,
+  );
+
+  // (3) THE REFERENCE-SHAPED PAIR: the sentence is unchanged for the pair this core was written on.
+  const referenceShaped = buildVolumePair(t, {
+    backendKey: "RUN_VOLUME_LLMWIKI",
+    backendVolume: "llmwiki-data",
+    frontendKey: "RUN_VOLUME_AGENTDOC",
+    frontendVolume: "agentdoc-pgdata",
+  });
+  const referenceSentence = downSentence(referenceShaped);
+  assert.equal(referenceSentence.status, 0, "the `down` report must be a command that succeeds");
+  assert.equal(
+    referenceSentence.sentence,
+    "down: containers and network of 'testenv' removed, volumes kept (testenv_llmwiki-data, testenv_agentdoc-pgdata)\n",
+    `the reference pair's sentence must be byte-identical to the one it printed before: the volumes and their order are what a consumer of that line reads (got: ${JSON.stringify(referenceSentence.sentence)})`,
+  );
+
+  // (4) NO VOLUMES: the list is emptied at the recipe's own interface — a manifest cannot yet declare
+  // a component with no volume (`volume_key` is a required field of every component), so the empty
+  // list is produced the way it really occurs, by the derivation answering no volume for this run.
+  // What matters here is what the RECIPE does with an empty list: it must not fail, and it must not
+  // print empty parentheses.
+  const empty = downSentence(alpha, { VOLUME_VARS: "" });
+  assert.equal(empty.status, 0, "an empty volume list must NOT make the report fail: `down` removes the containers and the network, and naming volumes is only the report");
+  assert.doesNotMatch(
+    empty.sentence,
+    /\(\s*(,\s*)?\)|\(\s*,|\(,\s*\)/,
+    `an empty volume list must never print empty parentheses: the report read ${JSON.stringify(empty.sentence)}`,
+  );
+  assert.match(
+    empty.sentence,
+    /none were kept/i,
+    `an empty volume list must degrade honestly by saying none were kept: the report read ${JSON.stringify(empty.sentence)}`,
   );
 });
 

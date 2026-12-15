@@ -68,10 +68,24 @@ SHELL := /bin/bash
 # and each pair is eval'd; there is no second copy of these values in this file.
 PROFILE      := $(shell node scripts/run-profile.mjs --make)
 $(foreach kv,$(subst |, ,$(PROFILE)),$(eval $(kv)))
+
+# THE VOLUMES THIS PAIR'S DERIVATION PRODUCED, read out of the one profile above and spelled nowhere
+# in this file: `scripts/run-profile.mjs` emits one entry per component the pair's manifest declares,
+# under the volume variable the manifest itself names (`volume_key`, whose family is `RUN_VOLUME_*`),
+# so those entries ARE the volumes this run keeps — in the order the derivation produced them, which
+# is the order the manifest declares its components. Nothing here knows how many volumes a pair has,
+# and nothing here knows their names: the profile is the source for both. `VOLUME_LIST` is the
+# comma-separated report form, and it is EMPTY when the derivation answered no volume at all, which is
+# what the `down` recipe's sentence degrades on rather than printing empty parentheses.
+VOLUME_VARS  := $(filter RUN_VOLUME_%,$(foreach kv,$(subst |, ,$(PROFILE)),$(firstword $(subst =, ,$(kv)))))
+VOLUME_NAMES := $(foreach var,$(VOLUME_VARS),$($(var)))
+comma        := ,
+VOLUME_LIST  := $(if $(VOLUME_NAMES),$(firstword $(VOLUME_NAMES))$(foreach name,$(wordlist 2,$(words $(VOLUME_NAMES)),$(VOLUME_NAMES)),$(comma) $(name)))
+
 export RUN_ID RUN_TOKEN RUN_INDEX RUN_PROJECT RUN_NETWORK RUN_SUBNET RUN_BACKEND_ADDRESS \
        RUN_BACKEND_PORT RUN_WEB_PORT RUN_BACKEND_DB RUN_FRONTEND_DB RUN_SUITE_DB \
        RUN_INGEST_BASE_URL RUN_PUBLIC_BASE_URL RUN_E2E_BASE_URL \
-       RUN_VOLUME_LLMWIKI RUN_VOLUME_AGENTDOC RUN_WORKDIR RUN_ARTIFACTS RUN_ARTIFACTS_PATH
+       $(VOLUME_VARS) RUN_WORKDIR RUN_ARTIFACTS RUN_ARTIFACTS_PATH
 
 # The repositories under test, derived the same way (one `K=V|K=V` line). `REPO_MODE` unset is
 # `working-tree`, which resolves to the manifest's own paths.
@@ -208,9 +222,16 @@ scenario:
 # Stops and removes the containers and the project network. NEVER `-v`: a stray `down` must not be
 # able to destroy the schema that took a migration run to build. `--remove-orphans` is scoped to this
 # run's project by `-p`, so it cannot reach another project's containers.
+#
+# THE REPORT NAMES THE VOLUMES THIS PAIR'S DERIVATION PRODUCED (`$(VOLUME_LIST)`, read out of the one
+# profile and spelled nowhere here), so it is right for any pair and not only for the one this core
+# was written on: a pair whose manifest declares other `volume_key` names gets ITS OWN names. When the
+# derivation answers no volume at all the sentence says none were kept instead of printing empty
+# parentheses, and the recipe still succeeds — removing the containers and the network is the act,
+# and naming the volumes is only the report.
 down:
 	$(COMPOSE) down --remove-orphans
-	@echo "down: containers and network of '$(PROJECT)' removed, volumes kept ($(RUN_VOLUME_LLMWIKI), $(RUN_VOLUME_AGENTDOC))"
+	@echo "down: containers and network of '$(PROJECT)' removed, $(if $(VOLUME_LIST),volumes kept ($(VOLUME_LIST)),no volume was declared for this run, so none were kept)"
 
 # CERTIFY: what did these two trees prove together — and what did they not.
 #
