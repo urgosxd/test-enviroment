@@ -27,6 +27,8 @@
 # `-f` (S2), and no `-v`: destroying a volume is never a compose operation here, so `down` removes
 # the containers and the project network and the volumes are kept. It also creates the
 # run's host work directory, because Docker would otherwise create the bind-mount target as root.
+# `TESTENV_COMPOSE_RENDER_ONLY=1` is a render-only mode: the model is rendered and the run's host
+# work directory is not created, so a read-only check can render without writing anything.
 
 set -uo pipefail
 
@@ -106,7 +108,9 @@ done
 
 # The corpus, the provider-mode file and the miss diagnostics are host state, one directory per
 # run: two runs sharing `workdir/` would share a corpus and a cassette counter.
-mkdir -p "${COMPOSE_ROOT}/${RUN_WORKDIR}/sources" "${COMPOSE_ROOT}/${RUN_WORKDIR}/misses"
+if [ "${TESTENV_COMPOSE_RENDER_ONLY:-0}" != "1" ]; then
+  mkdir -p "${COMPOSE_ROOT}/${RUN_WORKDIR}/sources" "${COMPOSE_ROOT}/${RUN_WORKDIR}/misses"
+fi
 
 # `-f` is the DECLARED file, joined onto this script's own root: the compose model is the same one
 # it always rendered, and a pair that moves its compose file moves one line of `pack.yaml`.
