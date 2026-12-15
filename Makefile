@@ -84,10 +84,6 @@ COMPOSE      := ./scripts/compose.sh
 # How long a container may take to report `healthy` before `up` fails loudly.
 HEALTH_TIMEOUT ?= 180
 
-# The frontend half: its database, its server and the served web bundle. Listed once because `up`
-# must start and wait for exactly the same set — a wait that drifts from a start proves nothing.
-FRONTEND_SERVICES := postgres-agentdoc server web
-
 # The provider's mode lives in a FILE (`workdir/provider-mode`), so it cannot be shadowed by compose
 # interpolation. PER RUN: the corpus, that file and the miss diagnostics live under the run's own
 # host directory, so two runs never share a workspace.
@@ -95,20 +91,50 @@ PROVIDER_MODE_FILE := $(RUN_WORKDIR)/provider-mode
 
 .PHONY: doctor up repos scenario certify citation down
 
-# BRING IT UP. Order is the dependency order, not a convenience: the database must be HEALTHY before
-# the schema runner connects, the schema must be replayed before the listener touches `wiki.*`, and
-# the frontend half comes up last because its server calls the backend over `INGEST_API_BASE_URL`.
+# BRING IT UP. WHAT is started and IN WHAT ORDER is the PAIR's declaration, and the core invents
+# neither: `scripts/pair.mjs --shell` emits `lane` (the boot order: the containers `up` starts, in this
+# order, and the ones it waits on Docker health for) and `collector` (the lane plus the one-shot
+# migrate, which exits 0 by design and must never be judged unhealthy), so the ONE-SHOT SET is DERIVED
+# as `collector` minus `lane`. WHICH of those services exist, WHICH declare a `healthcheck` and WHICH a
+# `build:` comes from ONE render through the compose door (`scripts/compose.sh config --format json`).
 #
-# `--build` on every start builds from the current trees, and Docker's own cache decides what is
-# rebuilt; but a rebuilt image does NOT by itself replace a running container — `docker compose up`
-# leaves one alone when only its image moved. So "the process that runs is the code in the checkout" is
-# made true by `scripts/recreate-stale.mjs`: after a group is built and started, and BEFORE
-# `scripts/wait-healthy.sh` waits on it, every service of that group whose running image id differs
-# from the id the rendered model resolves is RECREATED, and a service already on the resolved id is
-# left untouched. Readiness is therefore measured on the container that now runs the new bytes, and a
-# container that still answers an old id after its recreation is a FAILURE naming both ids, never a
-# green. The provider stub is RECREATED on every `up` because its mode and budget live in a mounted
-# file the process reads ONCE at startup.
+# BOTH FACTS BECOME THE BLOCK BELOW INSIDE THIS RECIPE, never in a `$(shell …)` at parse time — a
+# parse-time render would run for `doctor` and `down` too. `scripts/lane-services.mjs --shell` derives
+# the plan and prints eval-able assignments, and the recipe `eval`s them exactly the way it `eval`s
+# `scripts/pack-path.mjs --shell` further down. The assignment is CHECKED rather than bare, because
+# `eval` of an empty string SUCCEEDS: a plan nobody could derive aborts with its own sentence, exit 1.
+#
+# THE ONE-SHOT SET RUNS TO COMPLETION BEFORE THE LANE, and compose's own `depends_on` conditions
+# (`service_healthy`, `service_completed_successfully`) are what order its prerequisites. Then, per
+# lane service, in lane order: BUILD -> RECREATE -> WAIT.
+#
+# `--build` on every start that declares a `build:` builds from the current trees, and Docker's own
+# cache decides what is rebuilt. A lane service the render says declares `build:` is started with
+# `--force-recreate`, because the core cannot know which service reads a mounted file once at startup
+# and the pair declares no such key; one that declares no `build:` is started without it. A rebuilt
+# image does NOT by itself replace a running container — `docker compose up` leaves one alone when only
+# its image moved — so "the process that runs is the code in the checkout" is made true by
+# `scripts/recreate-stale.mjs`: after a service is built and started, and BEFORE
+# `scripts/wait-healthy.sh` waits on it, the container is RECREATED when its running image id differs
+# from the id the rendered model resolves, and left untouched when it already runs that id. Readiness
+# is therefore measured on the container that now runs the new bytes, and a container that still
+# answers an old id after its recreation is a FAILURE naming both ids, never a green. Only a service
+# that declares `build:` is guarded: one that builds nothing has an image that never moves with the
+# tree.
+#
+# A LANE SERVICE THAT DECLARES NO `healthcheck` IS NAMED AND NOT WAITED ON, and that is never a
+# failure — the one-shot migrate exits 0 by design. A RENDERED SERVICE ABSENT FROM `lane` is NAMED and
+# not started. There is NO SLEEP ANYWHERE: readiness is Docker's own health status through
+# `scripts/wait-healthy.sh`, and a lane entry the render does not declare is a FAILURE naming both the
+# manifest entry and the rendered service set.
+#
+# A LANE START NEVER TOUCHES DEPENDENCIES: every lane service is started with `--no-deps`, because
+# the one-shot loop and the lane order have already started everything the service needs. A start
+# that let compose walk `depends_on` would re-create and RE-RUN the one-shot migration and restart a
+# database mid-lane, and would re-evaluate `service_completed_successfully` against a recreated
+# one-shot container; `scripts/recreate-stale.mjs` passes the same flag for the same reason
+# (`up -d --no-deps --force-recreate`). The ONE-SHOT start deliberately does NOT pass it: compose's
+# own `depends_on` conditions are what start and wait on the one-shot's prerequisites.
 #
 # The Stack row is provisioned HERE because `AKS_STACK_ID` names the Stack a request falls back to
 # and does NOT create one: a fresh volume answers `GET /stacks` with `[]`, and the frontend then
@@ -117,31 +143,36 @@ PROVIDER_MODE_FILE := $(RUN_WORKDIR)/provider-mode
 up: repos
 	@mkdir -p $(RUN_WORKDIR)/sources $(RUN_WORKDIR)/misses $(RUN_ARTIFACTS_PATH)
 	@printf 'mode=%s\nmax_requests=%s\n' "$${PROVIDER_MODE_REQUEST:-stub}" "$${REAL_MAX_REQUESTS:-20}" > $(PROVIDER_MODE_FILE)
-	$(COMPOSE) up -d --build db-llmwiki
-	$(COMPOSE) up -d --build --force-recreate provider-stub
-	COMPOSE='$(COMPOSE)' ./scripts/wait-healthy.sh db-llmwiki $(HEALTH_TIMEOUT)
-	COMPOSE='$(COMPOSE)' ./scripts/wait-healthy.sh provider-stub $(HEALTH_TIMEOUT)
-	$(COMPOSE) up --build migrate-llmwiki
-	$(COMPOSE) up -d --build llmwiki
-	@# THE STALE-PROCESS GUARD, and this position is the point of it: `--build` rebuilt the image, and
-	@# compose does NOT replace a running container when only its image moved, so the container must be
-	@# recreated BEFORE readiness is waited on — otherwise `wait-healthy` measures the old process and
-	@# `certify` reads fresh stamps off an image nobody is running. `server web` is the frontend's build
-	@# half; `postgres-agentdoc` builds nothing, so no container of it can be stale against this tree.
-	node scripts/recreate-stale.mjs llmwiki
-	COMPOSE='$(COMPOSE)' ./scripts/wait-healthy.sh llmwiki $(HEALTH_TIMEOUT)
-	$(COMPOSE) up -d --build $(FRONTEND_SERVICES)
-	node scripts/recreate-stale.mjs server web
-	COMPOSE='$(COMPOSE)' ./scripts/wait-healthy.sh postgres-agentdoc $(HEALTH_TIMEOUT)
-	COMPOSE='$(COMPOSE)' ./scripts/wait-healthy.sh server $(HEALTH_TIMEOUT)
-	COMPOSE='$(COMPOSE)' ./scripts/wait-healthy.sh web $(HEALTH_TIMEOUT)
+	@up_plan="$$(node $(CURDIR)/scripts/lane-services.mjs --shell)" || { echo "up: the up plan cannot be derived; nothing may proceed" >&2; exit 1; }; \
+		eval "$${up_plan}"; \
+		for note in "$${UP_NOTES[@]}"; do echo "up: $${note}"; done; \
+		for one_shot in "$${UP_ONE_SHOT[@]}"; do \
+			echo "up: one-shot '$${one_shot}' runs to completion before the lane"; \
+			$(COMPOSE) up --build "$${one_shot}" || exit 1; \
+		done; \
+		for index in "$${!UP_LANE_SERVICE[@]}"; do \
+			service="$${UP_LANE_SERVICE[$$index]}"; \
+			if [ "$${UP_LANE_BUILD[$$index]}" = "1" ]; then \
+				$(COMPOSE) up -d --build --no-deps --force-recreate "$${service}" || exit 1; \
+				node scripts/recreate-stale.mjs "$${service}" || exit 1; \
+			else \
+				$(COMPOSE) up -d --no-deps "$${service}" || exit 1; \
+			fi; \
+			if [ "$${UP_LANE_HEALTH[$$index]}" = "1" ]; then \
+				COMPOSE='$(COMPOSE)' ./scripts/wait-healthy.sh "$${service}" $(HEALTH_TIMEOUT) || exit 1; \
+			fi; \
+		done
 	@# THE STACK API DOCUMENT IS THE PAIR'S, so WHERE it is comes from the descriptor: `pack.yaml`
 	@# declares it for the `stack-api` role and `scripts/pack-path.mjs --shell` prints the block this
 	@# recipe `eval`s. The assignment is CHECKED rather than bare, because `eval` of an empty string
-	@# SUCCEEDS: a descriptor that cannot answer aborts the recipe with its own sentence and exit 1.
-	@pair_paths="$$(node $(CURDIR)/scripts/pack-path.mjs --shell)" || { echo "up: the pair descriptor cannot answer; nothing may proceed" >&2; exit 1; }; \
+	@# SUCCEEDS: a descriptor that cannot answer aborts the recipe with its own sentence and exit 1. WHICH
+	@# service the Stack is seeded into is the pair's too: `scripts/pair.mjs --shell` emits the frontend
+	@# component's declared `service`, so the recipe spells no container name.
+	@pair_vocabulary="$$(node $(CURDIR)/scripts/pair.mjs --shell)" || { echo "up: the pair's vocabulary cannot be read from repositories/manifest.yaml; nothing may proceed" >&2; exit 1; }; \
+		eval "$${pair_vocabulary}"; \
+		pair_paths="$$(node $(CURDIR)/scripts/pack-path.mjs --shell)" || { echo "up: the pair descriptor cannot answer; nothing may proceed" >&2; exit 1; }; \
 		eval "$${pair_paths}"; \
-		STACK_ID="$$($(COMPOSE) exec -T -e "STACK_API_DECLARATION=$$(cat "$${PAIR_PATH_STACK_API}")" server node --input-type=module < scripts/seed-stack.mjs)"; \
+		STACK_ID="$$($(COMPOSE) exec -T -e "STACK_API_DECLARATION=$$(cat "$${PAIR_PATH_STACK_API}")" "$${PAIR_FRONTEND_SERVICE}" node --input-type=module < scripts/seed-stack.mjs)"; \
 		if [ -z "$${STACK_ID}" ]; then echo "error: could not provision the Stack" >&2; exit 1; fi; \
 		printf '%s\n' "$${STACK_ID}" > $(RUN_ARTIFACTS_PATH)/stack-id.txt; \
 		echo "up: Stack $${STACK_ID} (seeded or already present) in $(RUN_ARTIFACTS_PATH)/stack-id.txt"

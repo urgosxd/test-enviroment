@@ -1,14 +1,18 @@
 /**
  * @file scripts/surface-sentences.test.mjs
  * @description S8 + S12: the documents that state the surface state the surface that exists — plus
- * S4/D7, the `up` recipe that has to INVOKE the stale-process guard to make any of it true.
+ * S4/D7/S8, the `up` recipe that has to DERIVE its plan from the pair and INVOKE the stale-process
+ * guard to make any of it true.
  *
  * S12 — no tracked document may still describe this repository as having three verbs.
  * S8  — every sentence that enumerates the verbs enumerates ALL of them, read from `COMMANDS`.
- * S4/D7 — the guard is WIRED: `up` recreates a stale container AFTER the group's build and BEFORE the
- *   group's health wait, for exactly the services that build an image, while the provider stub keeps
- *   its own unconditional recreation. Proven from the recipe's own lines, so deleting a guard line is
- *   a red suite instead of a silently unwired module.
+ * S4/D7/S8 — the plan is DERIVED inside the recipe (`scripts/lane-services.mjs --shell`), and the guard
+ *   is WIRED: `up` recreates a stale container AFTER the lane service's build and BEFORE its health
+ *   wait, for exactly the services the render says declare a `build:`; a lane service that declares no
+ *   `healthcheck` is never waited on, the one-shot set runs to completion before the lane and is never
+ *   health-waited, there is no sleep, and no reference-pair service name is spelled in the recipe.
+ *   Proven from the recipe's own lines, so deleting a guard line, moving it, or spelling a service
+ *   name back into the recipe is a red suite instead of a silently unwired module.
  * S3/T4 — the STRUCTURAL precondition the whole live proof set rests on: `certify` runs `up` BEFORE it
  *   reads stamps, and no target and no verb can read stamps alone. Proven the same way, from the
  *   Makefile's own recipe, because a `certify` that does NOT call `up` cannot be expressed on this
@@ -118,67 +122,195 @@ function recipeLine(body, needle, rule, absent) {
 }
 
 /**
- * S4/D7: the stale-process guard is WIRED, and its position is part of the rule.
+ * S8/S4/D7: the up plan is DERIVED in the recipe, and the stale-process guard keeps its PLACE.
  *
- * Deleting either guard line from the `up` recipe used to leave every suite green: the module and its
- * decision were proven, and the one line that makes them act was not. Every assertion here names the
- * rule it guards and what breaking it would silently do, because the failure this case prevents is not
- * a red suite — it is a `certify` that reads fresh stamps off an image nobody is running.
+ * The defect: `up` spelled the reference pair's service names, so a second pair could not start at
+ * all. The fix moved WHAT to start and IN WHAT ORDER into the pair's manifest and WHICH services
+ * exist, declare a `healthcheck` or a `build:` into ONE render, both read inside the recipe by
+ * `scripts/lane-services.mjs`. Every assertion here names the rule it guards and what breaking it
+ * would silently do, because the failure this case prevents is not a red suite — it is a `certify`
+ * that reads fresh stamps off an image nobody is running, or an `up` that cannot start a pair whose
+ * services are named anything else.
  */
-test("S4/D7: `up` recreates a stale container AFTER its build and BEFORE its health wait, and only for the services that build", () => {
+test("S8/S4/D7: `up` derives its plan in the recipe, and guards each build-declaring service AFTER its build and BEFORE its health wait", () => {
   const body = upRecipe(read("Makefile"));
+  const recipe = body.join("\n");
 
-  const LLMWIKI = "S4/D7 rule 1 (the `llmwiki` group)";
-  assert.ok(
-    recipeLine(body, "up -d --build llmwiki", LLMWIKI, "the `up` recipe no longer builds the backend image, so there is nothing for a guard to recreate") <
-      recipeLine(body, "node scripts/recreate-stale.mjs llmwiki", LLMWIKI, "the backend guard is GONE and `up` would rebuild the image while running the old container — the stale-process defect is back"),
-    `${LLMWIKI}: \`node scripts/recreate-stale.mjs llmwiki\` must come AFTER \`up -d --build llmwiki\` — a guard before the build recreates from an image that does not exist yet, which recreates nothing and hides the staleness`,
+  // RULE 0 — THE PLAN IS DERIVED BY THE RECIPE, through the door that reads the pair, and the
+  // assignment is CHECKED: `eval` of an empty string succeeds, so a bare `eval` would let an
+  // underivable plan start nothing and report green.
+  const PLAN = "S8 rule 0 (the derived plan)";
+  const planAt = recipeLine(
+    body,
+    "node $(CURDIR)/scripts/lane-services.mjs --shell",
+    PLAN,
+    "`up` no longer asks scripts/lane-services.mjs for the plan, so WHAT it starts is either nothing or a name spelled back into this recipe — the very defect this unit removes",
+  );
+  assert.match(
+    body[planAt],
+    /\|\|\s*\{\s*echo .*>&2;\s*exit 1;\s*\}/,
+    `${PLAN}: the plan assignment must be CHECKED (… || { echo …; exit 1; }), because \`eval\` of an empty string SUCCEEDS and an empty plan would start nothing and report green`,
   );
   assert.ok(
-    recipeLine(body, "node scripts/recreate-stale.mjs llmwiki", LLMWIKI, "the backend guard is GONE and `up` would rebuild the image while running the old container — the stale-process defect is back") <
-      recipeLine(body, "wait-healthy.sh llmwiki", LLMWIKI, "the backend readiness wait is gone, so this rule has no position to guard"),
-    `${LLMWIKI}: \`node scripts/recreate-stale.mjs llmwiki\` must come BEFORE \`wait-healthy.sh llmwiki\` — a guard after the health wait measures the OLD bytes and declares them \`healthy\`, which is the false green this unit removes`,
-  );
-
-  const FRONTEND = "S4/D7 rule 2 (the frontend group)";
-  assert.ok(
-    recipeLine(body, "up -d --build $(FRONTEND_SERVICES)", FRONTEND, "the `up` recipe no longer builds the frontend group, so there is nothing for a guard to recreate") <
-      recipeLine(body, "node scripts/recreate-stale.mjs server web", FRONTEND, "the frontend guard is GONE and `up` would rebuild `server` and `web` while running the old containers — the stale-process defect is back"),
-    `${FRONTEND}: \`node scripts/recreate-stale.mjs server web\` must come AFTER \`up -d --build $(FRONTEND_SERVICES)\` — a guard before the build recreates from an image that does not exist yet, which recreates nothing and hides the staleness`,
-  );
-  assert.ok(
-    recipeLine(body, "node scripts/recreate-stale.mjs server web", FRONTEND, "the frontend guard is GONE and `up` would rebuild `server` and `web` while running the old containers — the stale-process defect is back") <
-      recipeLine(body, "wait-healthy.sh server", FRONTEND, "the frontend readiness wait is gone, so this rule has no position to guard"),
-    `${FRONTEND}: \`node scripts/recreate-stale.mjs server web\` must come BEFORE \`wait-healthy.sh server\` — a guard after the health wait measures the OLD bytes and declares them \`healthy\`, which is the false green this unit removes`,
+    recipeLine(body, 'eval "$${up_plan}"', PLAN, "the block the script prints is never `eval`-ed, so the plan is derived and then ignored") > planAt,
+    `${PLAN}: \`eval "\${up_plan}"\` must come AFTER the assignment`,
   );
 
-  // S4/D7 rule 3: the guard's SUBJECT is exactly the services that build an image. A guard on a service
-  // that builds nothing would compare a pulled image with itself, and on `provider-stub` it would
-  // double the unconditional recreation that already exists for a different reason (its mode file).
-  // The recipe's own comment column is not an INVOCATION: a README sentence about the guard must not
-  // be able to satisfy — or break — a rule about what `up` runs.
-  const guards = body
-    .filter((line) => isInvocation(line) && line.includes("recreate-stale.mjs"))
-    .map((line) => line.trim().split("recreate-stale.mjs")[1].trim());
-  assert.deepEqual(
-    guards,
-    ["llmwiki", "server web"],
-    "S4/D7 rule 3: the `up` recipe must invoke `scripts/recreate-stale.mjs` exactly twice — `llmwiki` after its build and `server web` after the frontend build — and for no other service, in that order",
+  // RULE 1 — THE ONE-SHOT SET RUNS TO COMPLETION BEFORE THE LANE, AND IS NEVER HEALTH-WAITED. The
+  // one-shot region is read as the text between its own loop and the `done` that closes it, so a wait
+  // that drifted into it is caught even though both loops are one shell command.
+  const ONE_SHOT = "S8 rule 1 (the one-shot set)";
+  const oneShotAt = recipeLine(
+    body,
+    'for one_shot in "$${UP_ONE_SHOT[@]}"',
+    ONE_SHOT,
+    "nothing runs the one-shot set (collector minus lane) to completion before the lane any more",
   );
-  for (const service of ["db-llmwiki", "postgres-agentdoc", "provider-stub"]) {
-    assert.ok(
-      !guards.some((arguments_) => arguments_.split(/\s+/).includes(service)),
-      `S4/D7 rule 3: the \`up\` recipe recreates '${service}', which declares no build — its image does not move with the tree, so the guard could only compare a pulled or already-forced image with itself`,
+  const oneShotEnd = body.findIndex((line, index) => index > oneShotAt && line.includes("done;"));
+  assert.ok(oneShotEnd > oneShotAt, `${ONE_SHOT}: the one-shot loop is never closed`);
+  const oneShotRegion = body.slice(oneShotAt, oneShotEnd).join("\n");
+  assert.match(
+    oneShotRegion,
+    /\$\(COMPOSE\) up --build "\$\$\{one_shot\}"/,
+    `${ONE_SHOT}: the one-shot must run attached (\`up --build <service>\`, no \`-d\`) so it completes before the lane starts`,
+  );
+  assert.doesNotMatch(
+    oneShotRegion,
+    /--no-deps/,
+    `${ONE_SHOT}: the one-shot start must NOT pass \`--no-deps\` — compose's own \`depends_on\` conditions (\`service_healthy\`, \`service_completed_successfully\`) are what start and wait on the one-shot's prerequisites, and a one-shot that skipped them would run against a database nobody waited for`,
+  );
+  assert.doesNotMatch(
+    oneShotRegion,
+    /wait-healthy\.sh/,
+    `${ONE_SHOT}: the one-shot set is waited on, and it exits 0 by design — a health wait on it fails a lane that did nothing wrong`,
+  );
+  assert.doesNotMatch(
+    oneShotRegion,
+    /recreate-stale\.mjs/,
+    `${ONE_SHOT}: the one-shot set is guarded by the stale-container guard, which belongs to the lane services that declare a build`,
+  );
+
+  // RULE 2 — PER LANE SERVICE, IN LANE ORDER: BUILD -> RECREATE -> WAIT.
+  const LANE = "S8/S4/D7 rule 2 (build -> recreate -> wait, in lane order)";
+  const laneAt = recipeLine(
+    body,
+    'for index in "$${!UP_LANE_SERVICE[@]}"',
+    LANE,
+    "`up` no longer walks the pair's lane, so the boot order is not the pair's",
+  );
+  const buildAt = recipeLine(
+    body,
+    '$(COMPOSE) up -d --build --no-deps --force-recreate "$${service}"',
+    LANE,
+    "`up` no longer builds-and-recreates a lane service that declares a build, so the running container can be the old bytes",
+  );
+  const guardAt = recipeLine(
+    body,
+    'node scripts/recreate-stale.mjs "$${service}"',
+    LANE,
+    "the stale-process guard is GONE and `up` would rebuild an image while running the old container — the stale-process defect is back",
+  );
+  const waitAt = recipeLine(
+    body,
+    './scripts/wait-healthy.sh "$${service}"',
+    LANE,
+    "the readiness wait is gone, so this rule has no position to guard",
+  );
+
+  assert.ok(
+    laneAt < buildAt,
+    `${LANE}: the build must happen INSIDE the lane loop`,
+  );
+  // A LANE START NEVER TOUCHES DEPENDENCIES. Without `--no-deps`, compose brings up the started
+  // service's `depends_on` too: on the reference lane that re-creates and RE-RUNS the one-shot
+  // migration (a double migration), restarts a database mid-lane, and re-evaluates
+  // `service_completed_successfully` against a recreated one-shot container. The one-shot loop and
+  // the lane order have already started everything a lane service needs.
+  const laneStarts = body.filter((line) => isInvocation(line) && /up -d\b/.test(line));
+  assert.equal(
+    laneStarts.length,
+    2,
+    `S8/S4/D7 rule 2: the \`up\` recipe starts a lane service in ${laneStarts.length} line(s) and must do it in exactly two — the \`build\` branch and the plain branch — so this rule can see every start`,
+  );
+  for (const line of laneStarts) {
+    assert.match(
+      line,
+      /--no-deps/,
+      `S8/S4/D7 rule 2: a lane start must carry \`--no-deps\` — a start that walks \`depends_on\` re-creates and re-runs the one-shot migration after its loop already completed it, restarts a database mid-lane, and re-evaluates \`service_completed_successfully\` against a recreated container (saw: ${line.trim()})`,
     );
   }
+  assert.ok(
+    buildAt < guardAt,
+    `${LANE}: the guard must come AFTER the build — a guard before the build recreates from an image that does not exist yet, which recreates nothing and hides the staleness`,
+  );
+  assert.ok(
+    guardAt < waitAt,
+    `${LANE}: the guard must come BEFORE the health wait — a guard after the wait measures the OLD bytes and declares them \`healthy\`, which is the false green this unit removes`,
+  );
 
-  // S4/D7 rule 4: the provider stub keeps its OWN recreation, which is not the guard's. Its mode and
-  // budget live in a mounted file the process reads once at startup, so it is unconditional on purpose.
-  recipeLine(
+  // RULE 3 — ONLY A SERVICE THE RENDER SAYS DECLARES A `build:` IS STARTED WITH `--force-recreate` AND
+  // GUARDED; one that declares none is started plain. The branch the two lines sit in IS the rule: a
+  // guard moved out of the `build` branch would compare a pulled image with itself.
+  const BUILD = "S8 rule 3 (only build-declaring services are force-recreated and guarded)";
+  const buildIfAt = recipeLine(
     body,
-    "up -d --build --force-recreate provider-stub",
-    "S4/D7 rule 4 (the provider stub)",
-    "the stub's unconditional `--force-recreate` is gone, so a previous run's mode file could survive into this one — that recreation is NOT the guard's and must not be replaced by it",
+    'if [ "$${UP_LANE_BUILD[$$index]}" = "1" ]; then',
+    BUILD,
+    "the `build` branch is gone, so every lane service is force-recreated and guarded whether or not it declares a build",
+  );
+  const elseAt = body.findIndex((line, index) => index > buildIfAt && line.trim().startsWith("else"));
+  assert.ok(elseAt > buildIfAt, `${BUILD}: the \`build\` branch has no \`else\`, so a lane service that declares no build has no start of its own`);
+  assert.ok(
+    buildIfAt < buildAt && buildAt < elseAt,
+    `${BUILD}: the \`up -d --build --force-recreate\` start must be INSIDE the \`build\` branch — a service that declares no build is started without it`,
+  );
+  assert.ok(
+    buildIfAt < guardAt && guardAt < elseAt,
+    `${BUILD}: \`recreate-stale.mjs\` must be INSIDE the \`build\` branch — a guard on a service that builds nothing can only compare a pulled image with itself`,
+  );
+  const plainStartAt = recipeLine(body, '$(COMPOSE) up -d --no-deps "$${service}"', BUILD, "a lane service that declares no build has no start at all (and its start must not walk `depends_on` either)");
+  assert.ok(
+    plainStartAt > elseAt,
+    `${BUILD}: the plain \`up -d\` start must be in the \`else\` branch, or a service that declares no build is started with flags it never asked for`,
+  );
+  assert.doesNotMatch(
+    body[plainStartAt],
+    /--force-recreate|--build/,
+    `${BUILD}: a service the render says declares no build is started WITHOUT --force-recreate and without --build`,
+  );
+
+  // RULE 4 — A SERVICE THE RENDER SAYS HAS NO HEALTHCHECK IS NEVER WAITED ON. The wait sits in the
+  // `healthcheck` branch and nowhere else: `wait-healthy.sh` is invoked ONCE in the recipe.
+  const HEALTH = "S8 rule 4 (only healthcheck-declaring services are waited on)";
+  const healthIfAt = recipeLine(
+    body,
+    'if [ "$${UP_LANE_HEALTH[$$index]}" = "1" ]; then',
+    HEALTH,
+    "the `healthcheck` branch is gone, so `up` waits on every lane service and fails on one that declares no healthcheck",
+  );
+  assert.ok(
+    healthIfAt < waitAt,
+    `${HEALTH}: the health wait must be INSIDE the \`healthcheck\` branch — a lane service that declares no healthcheck is NAMED and never waited on, and waiting on it is a failure it cannot pass`,
+  );
+  const waits = body.filter((line) => isInvocation(line) && line.includes("wait-healthy.sh"));
+  assert.equal(
+    waits.length,
+    1,
+    `${HEALTH}: the \`up\` recipe invokes \`wait-healthy.sh\` ${waits.length} times and must invoke it exactly once — inside the lane loop's \`healthcheck\` branch`,
+  );
+
+  // RULE 5 — NO SLEEP, AND NO SERVICE NAME SPELLED. A sleep would fake readiness; a literal would make
+  // one pair's stack the only one `up` can start, which is the defect this whole unit removes.
+  const CLEAN = "S8/S2 rule 5 (no sleep, no service literal)";
+  assert.doesNotMatch(
+    recipe,
+    /\bsleep\b/,
+    `${CLEAN}: the \`up\` recipe sleeps — readiness is Docker's own health status through \`scripts/wait-healthy.sh\`, never a timer`,
+  );
+  assert.doesNotMatch(
+    recipe,
+    /db-llmwiki|provider-stub|migrate-llmwiki|postgres-agentdoc|llmwiki|agentdoc/,
+    `${CLEAN}: the \`up\` recipe spells a reference-pair service or product name — WHAT it starts belongs to the pair's manifest and WHICH exist belongs to the render`,
   );
 });
 
