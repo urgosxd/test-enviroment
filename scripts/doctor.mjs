@@ -59,7 +59,15 @@
  * directory nobody could list is NOT an empty one.
  *
  * RUNTIME — only if it can be measured: the daemon answers a version, and the resolved model renders.
- * Both are NOT MEASURED with the reason when they cannot be reached, never a silent pass.
+ * Both are NOT MEASURED with the reason when they cannot be reached, never a silent pass. Then two more
+ * checks judge WHAT `up` WILL ACTUALLY DO against that rendered model, and neither reimplements a rule:
+ * the rendered JSON model (`scripts/compose.sh config --format json`, with the render-only mode always on
+ * the child environment) is fed to `scripts/lane-services.mjs`'s own `deriveUpPlan` — the exact
+ * derivation `up` runs — so `addressable` FAILS when the pair's manifest declares a lane entry the render
+ * does not declare, naming BOTH sides, and PASSES naming any lane service the render says declares no
+ * `healthcheck` and any rendered service outside the lane; and the SAME model goes to
+ * `scripts/run-profile.mjs`'s own `profile`/`verifyModel`, so `model-profile` FAILS when the model is not
+ * the derivation for this run id, listing each failing subject.
  *
  * ## One computation, two renderings
  *
@@ -92,8 +100,15 @@ import { CASE_SUFFIX, PAIR_SCENARIOS_DIRECTORY } from "../scenarios/lib/lane.mjs
 // bytes is this image", and the tag and the render could disagree.
 import { stampOf } from "./image-freshness.mjs";
 import { serviceKeyOf, tagOf, UNIDENTIFIED_TREE_TAG } from "./image-tag.mjs";
+// THE UP PLAN IS DERIVED BY THE MODULE `up` ITSELF RUNS: `deriveUpPlan` is the one rule that says what
+// `up` starts and which of those services it can address, and a second copy here would be a doctor that
+// judges something other than what the run path will do.
+import { deriveUpPlan } from "./lane-services.mjs";
 import { load as loadPack } from "./pack.mjs";
-import { parseManifest } from "./pair.mjs";
+import { pairView, parseManifest } from "./pair.mjs";
+// THE MODEL GATE IS `scripts/run-profile.mjs`'s OWN: `profile` derives this run's values and `verifyModel`
+// compares the rendered model against them; nothing here re-implements a single comparison.
+import { profile, verifyModel } from "./run-profile.mjs";
 import { parseYamlLite } from "./yaml-lite.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -798,6 +813,178 @@ export function diagnose(input, io, lines = []) {
       );
     } else {
       add("runtime", "render", PASS, "render", `docker compose config -q rendered the resolved model through ${door} with ${RENDER_ONLY_ENV}=1, and that mode creates no host state`);
+    }
+  }
+
+  // ---------------------------------------------------------------------------------
+  // RUNTIME, continued — WHAT `up` WILL ACTUALLY DO (S5)
+  //
+  // The `render` check above proves the model RENDERS. These two judge the model itself, and neither
+  // reimplements a rule: `addressable` hands the pair's declared `lane`/`collector` and ONE rendered
+  // model to `scripts/lane-services.mjs`'s own derivation — the exact code `up` runs — and
+  // `model-profile` hands the SAME model to `scripts/run-profile.mjs`'s own `profile`/`verifyModel`.
+  //
+  // ONE read of `config --format json`, shared by both, through the same door and with the render-only
+  // mode in the child environment on EVERY invocation, never conditional: a render starts nothing and
+  // writes nothing, and the sentence each check prints names the command that was actually run.
+  // ---------------------------------------------------------------------------------
+  const composeDoor = path.join(root, "scripts", "compose.sh");
+  let renderedModel = null;
+  let renderUnmeasured = null;
+  if (dockerWhy !== null) {
+    renderUnmeasured = `the resolved model was not rendered: the docker probe that gates it could not be measured (${dockerWhy})`;
+  } else if (pack === null) {
+    renderUnmeasured = "the resolved model was not rendered: the pair descriptor could not be selected, so the compose door has no pair to render";
+  } else {
+    const asked = io.run(composeDoor, ["config", "--format", "json"], { cwd: root, env: { ...env, [RENDER_ONLY_ENV]: "1" } });
+    if (asked?.error) {
+      renderUnmeasured = `docker compose config --format json could not be run through ${composeDoor} with ${RENDER_ONLY_ENV}=1 (${firstLine(asked.error.message)})`;
+    } else if ((asked?.status ?? 1) !== 0) {
+      const quoted = String(asked?.stderr ?? "")
+        .split("\n")
+        .filter((line) => line.trim() !== "")
+        .slice(0, RENDER_STDERR_LINES);
+      renderUnmeasured = `docker compose config --format json exited ${asked?.status} through ${composeDoor} with ${RENDER_ONLY_ENV}=1: ${quoted.length === 0 ? "no stderr" : quoted.join(" | ")}`;
+    } else {
+      let parseError = null;
+      let parsed = null;
+      try {
+        parsed = JSON.parse(String(asked?.stdout ?? ""));
+      } catch (error) {
+        parseError = firstLine(error);
+      }
+      if (parseError !== null) {
+        renderUnmeasured = `docker compose config --format json printed no parsable JSON through ${composeDoor} with ${RENDER_ONLY_ENV}=1 (${parseError})`;
+      } else if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+        renderUnmeasured = `docker compose config --format json printed JSON that is not a compose model through ${composeDoor} with ${RENDER_ONLY_ENV}=1 (it answered ${shapeOf(parsed)})`;
+      } else {
+        renderedModel = parsed;
+      }
+    }
+  }
+
+  const addressableSubject = "whether up can address every service the pair's manifest declares";
+  if (manifest === null) {
+    add(
+      "runtime",
+      "addressable",
+      NOT_MEASURED,
+      addressableSubject,
+      `the pair's lane was NOT judged against docker compose config --format json through ${composeDoor}: the manifest could not be read, so which services up must address was NOT measured`,
+    );
+  } else if (renderedModel === null) {
+    add(
+      "runtime",
+      "addressable",
+      NOT_MEASURED,
+      addressableSubject,
+      `${renderUnmeasured}, so whether up can address every service the pair's manifest declares was NOT measured`,
+    );
+  } else if (!Array.isArray(manifest.lane) || manifest.lane.length === 0) {
+    add(
+      "runtime",
+      "addressable",
+      NOT_MEASURED,
+      addressableSubject,
+      `docker compose config --format json rendered the model through ${composeDoor} with ${RENDER_ONLY_ENV}=1, but the pair's manifest declares no lane, so no service was named for up to address and whether it can address them was NOT measured`,
+    );
+  } else {
+    try {
+      const plan = deriveUpPlan({ lane: manifest.lane, collector: manifest.collector, model: renderedModel });
+      const laneNames = plan.lane.map((entry) => `'${entry.service}'`).join(", ");
+      const noHealth = plan.lane.filter((entry) => !entry.healthcheck).map((entry) => `'${entry.service}'`);
+      const notStarted = plan.unaddressed.map((service) => `'${service}'`);
+      add(
+        "runtime",
+        "addressable",
+        PASS,
+        addressableSubject,
+        `docker compose config --format json rendered the model through ${composeDoor} with ${RENDER_ONLY_ENV}=1 and it declares every service the pair's lane names (${laneNames}), so up can address them all; ` +
+          (noHealth.length === 0
+            ? "every lane service declares a healthcheck, so each one can be waited on"
+            : `lane services the render says declare NO healthcheck (named here, never waited on): ${noHealth.join(", ")}`) +
+          "; " +
+          (notStarted.length === 0
+            ? "the render declares no service outside the lane"
+            : `rendered services NOT in the pair's lane (named here, up does not start them): ${notStarted.join(", ")}`),
+      );
+    } catch (error) {
+      // THE REFUSAL IS THE DERIVATION'S OWN: `deriveUpPlan` names the lane entry as the manifest spelled
+      // it and the rendered service set, so the FAIL quotes it rather than re-wording a second copy.
+      const sentence = String(error?.message ?? error).replace(/^lane-services:\s*/, "");
+      const renderedServices = Object.keys(renderedModel?.services ?? {});
+      if (renderedServices.length === 0) {
+        const declaredLane = manifest.lane.map((service) => `'${service}'`).join(", ");
+        add(
+          "runtime",
+          "addressable",
+          FAIL,
+          addressableSubject,
+          `docker compose config --format json rendered the model through ${composeDoor} with ${RENDER_ONLY_ENV}=1 and it declares NO service at all, so up cannot address the pair's lane entries ${declaredLane}: ${sentence}`,
+        );
+      } else {
+        add(
+          "runtime",
+          "addressable",
+          FAIL,
+          addressableSubject,
+          `docker compose config --format json rendered the model through ${composeDoor} with ${RENDER_ONLY_ENV}=1, and up cannot address the pair's declared lane: ${sentence}`,
+        );
+      }
+    }
+  }
+
+  const profileSubject = "whether the rendered model is the derivation for this run id";
+  if (renderedModel === null) {
+    add(
+      "runtime",
+      "model-profile",
+      NOT_MEASURED,
+      profileSubject,
+      `${renderUnmeasured}, so the model was NOT compared against scripts/run-profile.mjs's derivation for RUN_ID=${String(env.RUN_ID ?? "default")}`,
+    );
+  } else if (manifest === null) {
+    add(
+      "runtime",
+      "model-profile",
+      NOT_MEASURED,
+      profileSubject,
+      `docker compose config --format json rendered the model through ${composeDoor} with ${RENDER_ONLY_ENV}=1, but the manifest could not be read, so the derivation the model is compared against is unreadable and whether the model IS RUN_ID=${String(env.RUN_ID ?? "default")} was NOT measured`,
+    );
+  } else {
+    let view = null;
+    let derived = null;
+    try {
+      view = pairView(manifest);
+      derived = profile(env.RUN_ID, view);
+    } catch (error) {
+      add(
+        "runtime",
+        "model-profile",
+        NOT_MEASURED,
+        profileSubject,
+        `docker compose config --format json rendered the model through ${composeDoor} with ${RENDER_ONLY_ENV}=1, but the run-profile derivation for RUN_ID=${String(env.RUN_ID ?? "default")} could not be read (${firstLine(error)}), so whether the model IS that derivation was NOT measured`,
+      );
+    }
+    if (derived !== null) {
+      const problems = verifyModel(renderedModel, derived, view);
+      if (problems.length === 0) {
+        add(
+          "runtime",
+          "model-profile",
+          PASS,
+          profileSubject,
+          `docker compose config --format json rendered the model through ${composeDoor} with ${RENDER_ONLY_ENV}=1 and it IS the derivation for RUN_ID=${derived.RUN_ID} (project ${derived.RUN_PROJECT}, subnet ${derived.RUN_SUBNET}, ports ${derived.RUN_BACKEND_PORT}/${derived.RUN_WEB_PORT}, databases ${derived.RUN_BACKEND_DB}/${derived.RUN_FRONTEND_DB}/${derived.RUN_SUITE_DB}), verified through scripts/run-profile.mjs's own verifyModel`,
+        );
+      } else {
+        add(
+          "runtime",
+          "model-profile",
+          FAIL,
+          profileSubject,
+          `docker compose config --format json rendered the model through ${composeDoor} with ${RENDER_ONLY_ENV}=1 and it does NOT come from the derivation for RUN_ID=${derived.RUN_ID}: ${problems.length} failing subject(s) — ${problems.join("; ")}`,
+        );
+      }
     }
   }
 

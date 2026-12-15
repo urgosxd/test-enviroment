@@ -36,12 +36,16 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { main } from "./doctor.mjs";
+
+/** This checkout. Derived from the file's own location, never from the caller's cwd. */
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 // ---------------------------------------------------------------------------------------
 // Fixtures: a real pair, a real index, and components that are answered by a plan
@@ -81,13 +85,89 @@ classes:
 `;
 }
 
-function manifestYaml(componentPath, ref) {
+/**
+ * The fixture pair's manifest: `lane`/`collector` plus the component vocabulary `scripts/pair.mjs`
+ * requires — so the pair is a real one for the up plan (`lane`, `collector`) and for the run-profile
+ * derivation (`service`, `database`, `data_volume`, `volume_key`, …), never a shape the checks have
+ * to tolerate.
+ */
+function manifestYaml({
+  backendPath,
+  backendSha,
+  frontendPath,
+  frontendSha,
+  lane = ["backend", "frontend"],
+  collector = ["backend", "frontend", "migrate-backend"],
+}) {
   return `version: 1
+lane: [${lane.join(", ")}]
+collector: [${collector.join(", ")}]
 components:
   backend:
-    path: ${componentPath}
-    ref: ${ref}
+    path: ${backendPath}
+    ref: ${backendSha}
+    service: backend
+    database_service: db-backend
+    migrate_service: migrate-backend
+    builds: [backend, migrate-backend]
+    database: backend
+    suite_database: backend_suite
+    data_volume: backend-data
+    volume_key: RUN_VOLUME_BACKEND
+    database_url_keys: [DATABASE_URL]
+    suite_database_url_keys: [BACKEND_TEST_DATABASE_URL]
+  frontend:
+    path: ${frontendPath}
+    ref: ${frontendSha}
+    service: frontend
+    web_service: web
+    database_service: db-frontend
+    database: frontend
+    data_volume: frontend-data
+    volume_key: RUN_VOLUME_FRONTEND
+    database_url_keys: [DATABASE_URL]
 `;
+}
+
+/**
+ * THE RENDERED MODEL the fixture's compose door answers for `config --format json` (RUN_ID=default):
+ * the derivation of the fixture manifest above, so `scripts/run-profile.mjs`'s `verifyModel` finds
+ * every value it compares and the `model-profile` check has an honest model to judge.
+ */
+function modelJson() {
+  return {
+    name: "testenv",
+    networks: { testnet: { ipam: { config: [{ subnet: "10.213.240.0/24" }] } } },
+    services: {
+      backend: {
+        networks: { testnet: { ipv4_address: "10.213.240.10" } },
+        environment: {
+          DATABASE_URL: "postgres://fixture:fixture@db-backend:5432/backend_test",
+          BACKEND_TEST_DATABASE_URL: "postgres://fixture:fixture@db-backend:5432/backend_suite_test",
+        },
+        ports: [{ target: 4173, published: "4173" }],
+        volumes: [{ target: "/work", source: "/tmp/fixture/workdir" }],
+        healthcheck: { test: ["CMD-SHELL", "exit 0"] },
+      },
+      "db-backend": {
+        environment: { POSTGRES_DB: "backend_test" },
+        labels: { "testenv.run.id": "default" },
+      },
+      "migrate-backend": {
+        environment: { DATABASE_URL: "postgres://fixture:fixture@db-backend:5432/backend_test" },
+      },
+      frontend: {
+        environment: {
+          DATABASE_URL: "postgres://fixture:fixture@db-frontend:5432/frontend_test",
+          INGEST_API_BASE_URL: "http://10.213.240.10:4173",
+          PUBLIC_BASE_URL: "http://frontend:8080",
+        },
+        healthcheck: { test: ["CMD-SHELL", "exit 0"] },
+      },
+      "db-frontend": { environment: { POSTGRES_DB: "frontend_test" } },
+      web: { ports: [{ target: 80, published: "8088" }] },
+    },
+  };
 }
 
 /** A case file that reaches the lane the way the pair's AGENTS.md says every case must. */
@@ -160,23 +240,32 @@ function buildPair(t, { cases = true } = {}) {
   const base = scratch(t);
   const pairRoot = path.join(base, "pair");
   const backend = path.join(base, "components", "backend");
-  mkdirSync(backend, { recursive: true });
+  const frontend = path.join(base, "components", "frontend");
   mkdirSync(pairRoot, { recursive: true });
-  writeFileSync(path.join(backend, "README.md"), "the backend of the fixture\n");
+  for (const component of [backend, frontend]) {
+    mkdirSync(component, { recursive: true });
+    writeFileSync(path.join(component, "README.md"), `the ${path.basename(component)} of the fixture\n`);
+  }
   const backendSha = commitAll(backend, "the backend");
+  const frontendSha = commitAll(frontend, "the frontend");
 
   write(pairRoot, "pack.yaml", packYaml());
-  write(pairRoot, "docker-compose.test.yml", COMPOSE_FILE);
+  write(pairRoot, "docker-compose.test.yml", COMPOSE_FILE_TWO);
   write(pairRoot, "compose/backend.include.yml", includeYaml("backend", "fixture/backend"));
+  write(pairRoot, "compose/frontend.include.yml", includeYaml("frontend", "fixture/frontend"));
   write(pairRoot, ".env.test.backend", "DATABASE_URL=postgres://backend\n");
   write(pairRoot, ".env.test.frontend", "DATABASE_URL=postgres://frontend\n");
   write(pairRoot, "stubs/provider/cassette.json", "{}\n");
   write(pairRoot, "contracts/stack-api.json", "{}\n");
-  write(pairRoot, "repositories/manifest.yaml", manifestYaml(backend, backendSha));
+  write(
+    pairRoot,
+    "repositories/manifest.yaml",
+    manifestYaml({ backendPath: backend, backendSha, frontendPath: frontend, frontendSha }),
+  );
   if (cases) write(pairRoot, "scenarios/frontend-agrees.test.mjs", CASE_FILE);
   else write(pairRoot, "scenarios/README.md", "the pair carries the directory and no case\n");
   const pairSha = commitAll(pairRoot, "the pair");
-  return { base, pairRoot, backend, backendSha, pairSha };
+  return { base, pairRoot, backend, backendSha, frontend, frontendSha, pairSha };
 }
 
 /**
@@ -188,6 +277,8 @@ function buildPair(t, { cases = true } = {}) {
 function fakeRuntime({
   docker = { status: 0, stdout: "27.4.1\n", stderr: "" },
   compose = { status: 0, stdout: "", stderr: "" },
+  model = undefined,
+  renderOutput = undefined,
   components = {},
   // THE IMAGE DOOR's own interface, answered per reference: `id <image>` exits 0 for an image that is
   // here and 2 for one that is not (the door refuses a name no image carries, it does not exit 1).
@@ -195,10 +286,19 @@ function fakeRuntime({
   images = () => ({ status: 0, stdout: `sha256:${"f".repeat(64)}\n`, stderr: "" }),
 } = {}) {
   const calls = [];
+  // THE MODEL RENDER (`config --format json`) answers the fixture's model unless the case injected a
+  // failing render, in which case BOTH renders fail — a compose model that cannot interpolate cannot
+  // answer `config -q` either.
+  const jsonRender =
+    renderOutput !== undefined
+      ? { status: 0, stdout: renderOutput, stderr: "" }
+      : compose.error !== undefined || (compose.status ?? 0) !== 0
+        ? compose
+        : { status: 0, stdout: `${JSON.stringify(model ?? modelJson())}\n`, stderr: "" };
   const run = (command, args = [], options = {}) => {
     calls.push({ command, args, options });
     if (command === "docker" && args[0] === "info") return docker;
-    if (command.endsWith("compose.sh")) return compose;
+    if (command.endsWith("compose.sh")) return args.includes("--format") ? jsonRender : compose;
     if (command.endsWith("image-door.sh")) return images(args[1], args[0]);
     if (command === "git") {
       const plan = components[args[1]] ?? {};
@@ -214,7 +314,12 @@ function fakeRuntime({
 }
 
 function planFor(pair, overrides = {}) {
-  return fakeRuntime({ components: { [pair.backend]: { head: pair.backendSha, ...overrides } } });
+  return fakeRuntime({
+    components: {
+      [pair.backend]: { head: pair.backendSha, ...overrides },
+      [pair.frontend]: { head: pair.frontendSha },
+    },
+  });
 }
 
 function diagnose(pair, { argv = [], run, env = {}, stamp } = {}) {
@@ -411,7 +516,7 @@ test("S3: a declared path nobody can look inside is NOT MEASURED — naming it, 
 test("S6: docker unavailable makes the runtime check NOT MEASURED with its reason, and the structural checks still run", (t) => {
   const pair = buildPair(t);
   const dockerDead = fakeRuntime({
-    components: { [pair.backend]: { head: pair.backendSha } },
+    components: { [pair.backend]: { head: pair.backendSha }, [pair.frontend]: { head: pair.frontendSha } },
     docker: { status: null, stdout: "", stderr: "", error: new Error("spawnSync docker ENOENT") },
   });
   const result = diagnose(pair, { run: dockerDead });
@@ -487,7 +592,7 @@ test("S7: a render failure is NOT APT and names the door", (t) => {
     "error while interpolating services.provider-stub.image: required variable STAMP_PROVIDER_STUB_TAG is missing a value: STAMP_PROVIDER_STUB_TAG is derived - run compose through scripts/compose.sh",
   ].join("\n");
   const run = fakeRuntime({
-    components: { [pair.backend]: { head: pair.backendSha } },
+    components: { [pair.backend]: { head: pair.backendSha }, [pair.frontend]: { head: pair.frontendSha } },
     compose: { status: 1, stdout: "", stderr },
   });
   const result = diagnose(pair, { run });
@@ -644,22 +749,22 @@ function treeStamp(headChar, diffChar, untrackedChar) {
 const BACKEND_TAG = "aaaaaaaaaaaa-cccccccccccccccc-ffffffffffff";
 const FRONTEND_TAG = "dddddddddddd-eeeeeeeeeeeeeeee-111111111111";
 
-/** Several components in one manifest, each at its own real commit. */
-function componentsManifest(entries) {
-  const body = entries.map(([name, directory, ref]) => `  ${name}:\n    path: ${directory}\n    ref: ${ref}\n`).join("");
-  return `version: 1\ncomponents:\n${body}`;
-}
-
 /**
- * The ONE CHECK LINE this adds for a component, found by the tag it must spell out.
+ * The ONE CHECK LINE this adds for a component, found by the tag it must spell out AND the component
+ * it belongs to — the fixture pair declares TWO components, so a bare tag search would find both.
  *
  * Anchored on the check-line shape and not on the tag alone: the verdict block at the foot of the report
  * REPEATS the detail of every check that did not pass, on purpose, so a bare `includes(tag)` would find
  * the same sentence twice and prove nothing about how many CHECKS there were.
  */
-function imageLine(result, tag) {
-  const found = result.lines.filter((line) => /^(?:PASS|FAIL|NOTE|NOT MEASURED)\s+image — /.test(line) && line.includes(tag));
-  assert.equal(found.length, 1, `exactly one check line names the tag ${tag}: ${result.out}`);
+function imageLine(result, tag, component = "backend") {
+  const found = result.lines.filter(
+    (line) =>
+      /^(?:PASS|FAIL|NOTE|NOT MEASURED)\s+image — /.test(line) &&
+      line.includes(tag) &&
+      line.includes(`component "${component}"`),
+  );
+  assert.equal(found.length, 1, `exactly one check line names the tag ${tag} for component ${component}: ${result.out}`);
   return found[0];
 }
 
@@ -687,7 +792,7 @@ test("S15(ii): an image that is ABSENT is a NOTE that spells the tag and says NO
   const tag = BACKEND_TAG;
   const reference = `fixture/backend:${tag}`;
   const run = fakeRuntime({
-    components: { [pair.backend]: { head: pair.backendSha } },
+    components: { [pair.backend]: { head: pair.backendSha }, [pair.frontend]: { head: pair.frontendSha } },
     // The door's OWN answer for a name no image carries: the reference is refused, exit 2.
     images: () => ({
       status: 2,
@@ -701,8 +806,9 @@ test("S15(ii): an image that is ABSENT is a NOTE that spells the tag and says NO
   assert.equal(result.code, 0, result.out + result.err);
   assert.equal(result.last, "APT — every check passed.", `an unbuilt image is not inapt: ${result.out}`);
   const notes = result.lines.filter((line) => line.startsWith("NOTE"));
-  assert.equal(notes.length, 1, `one NOTE, for the one component: ${result.out}`);
-  const [note] = notes;
+  assert.equal(notes.length, 2, `one NOTE per component (the fixture pair declares two): ${result.out}`);
+  const note = notes.find((line) => line.includes('component "backend"'));
+  assert.ok(note !== undefined, `the backend's unbuilt image is reported: ${result.out}`);
   assert.match(note, /^NOTE\s+image — /);
   assert.ok(note.includes(reference), `the NOTE spells the tag out in full: ${note}`);
   assert.match(note, /NOT BUILT YET/, `and says the state in words a human cannot misread: ${note}`);
@@ -716,7 +822,7 @@ test("S15(iii): when the docker probe could not be measured, the image line inhe
   const pair = buildPair(t);
   const tag = BACKEND_TAG;
   const run = fakeRuntime({
-    components: { [pair.backend]: { head: pair.backendSha } },
+    components: { [pair.backend]: { head: pair.backendSha }, [pair.frontend]: { head: pair.frontendSha } },
     docker: { status: null, stdout: "", stderr: "", error: new Error("spawnSync docker ENOENT") },
   });
   const result = diagnose(pair, { run, stamp: () => treeStamp("a", "c", "f") });
@@ -739,17 +845,11 @@ test("S15(iii): when the docker probe could not be measured, the image line inhe
 
 test("S15(iv): the tag is each component's OWN tree identity — two components render two different tags", (t) => {
   const pair = buildPair(t);
-  const frontend = path.join(pair.base, "components", "frontend");
-  mkdirSync(frontend, { recursive: true });
-  writeFileSync(path.join(frontend, "README.md"), "the frontend of the fixture\n");
-  const frontendSha = commitAll(frontend, "the frontend");
   // A SECOND component, with its own commit and its own include: the tag is derived per component and
   // never shared, so a pair whose two trees differ must render two tags that differ.
   write(pair.pairRoot, "compose/frontend.include.yml", includeYaml("frontend", "fixture/agentdoc-web"));
-  write(pair.pairRoot, "docker-compose.test.yml", COMPOSE_FILE_TWO);
-  write(pair.pairRoot, "repositories/manifest.yaml", componentsManifest([["backend", pair.backend, pair.backendSha], ["frontend", frontend, frontendSha]]));
 
-  const run = fakeRuntime({ components: { [pair.backend]: { head: pair.backendSha }, [frontend]: { head: frontendSha } } });
+  const run = planFor(pair);
   const stamps = { backend: treeStamp("a", "c", "f"), frontend: treeStamp("d", "e", "1") };
   const result = diagnose(pair, { run, stamp: (definition) => stamps[definition.component] });
 
@@ -758,8 +858,8 @@ test("S15(iv): the tag is each component's OWN tree identity — two components 
   assert.notEqual(backendTag, frontendTag, "the fixture is real: two different trees produce two different tags");
   assert.equal(result.code, 0, result.out + result.err);
 
-  const backendLine = imageLine(result, backendTag);
-  const frontendLine = imageLine(result, frontendTag);
+  const backendLine = imageLine(result, backendTag, "backend");
+  const frontendLine = imageLine(result, frontendTag, "frontend");
   assert.match(backendLine, /^PASS\s+image — /);
   assert.match(frontendLine, /^PASS\s+image — /);
   assert.ok(backendLine.includes(`fixture/backend:${backendTag}`), `backend names its own image: ${backendLine}`);
@@ -781,9 +881,13 @@ test("S15(v): --json carries the tag, the repositories and the existence fact on
   // ADDED FIELDS, NOT A RESHAPED ENTRY: the five keys every check already carried are still strings,
   // and the three new facts live on the entry the tag belongs to.
   const entries = document.checks.filter((check) => check.id === "image");
-  assert.equal(entries.length, 1, `one image entry per component: ${JSON.stringify(document.checks.map((check) => check.id))}`);
-  const [entry] = entries;
-  assert.equal(entry.subject, "backend", "the entry belongs to the component it describes");
+  assert.deepEqual(
+    entries.map((check) => check.subject).sort(),
+    ["backend", "frontend"],
+    `one image entry per component: ${JSON.stringify(document.checks.map((check) => check.id))}`,
+  );
+  const entry = entries.find((check) => check.subject === "backend");
+  assert.ok(entry !== undefined, "the backend component has its own image entry");
   assert.equal(entry.verdict, "PASS");
   assert.equal(entry.tag, tag, "the JSON carries the derived tag");
   assert.deepEqual(entry.repositories, ["fixture/backend"], "and the repositories the pair's include names for it");
@@ -793,11 +897,368 @@ test("S15(v): --json carries the tag, the repositories and the existence fact on
   }
 
   // AND THE ABSENT FACT SURVIVES THE OTHER RENDERING TOO: false, not a missing key and not a string.
-  const absent = fakeRuntime({ components: { [pair.backend]: { head: pair.backendSha } }, images: () => ({ status: 2, stdout: "", stderr: "not an image\n" }) });
+  const absent = fakeRuntime({
+    components: { [pair.backend]: { head: pair.backendSha }, [pair.frontend]: { head: pair.frontendSha } },
+    images: () => ({ status: 2, stdout: "", stderr: "not an image\n" }),
+  });
   const absentJson = JSON.parse(diagnose(pair, { argv: ["--json"], run: absent, stamp: () => treeStamp("a", "c", "f") }).stdout);
-  const absentEntry = absentJson.checks.find((check) => check.id === "image");
+  const absentEntry = absentJson.checks.find((check) => check.id === "image" && check.subject === "backend");
   assert.equal(absentEntry.verdict, "NOTE");
   assert.equal(absentEntry.tag, tag);
   assert.equal(absentEntry.exists, false, "an image that is not here is `false`, which is a measurement and not an absence of one");
   assert.equal(absentJson.verdict, "APT", "and the verdict is still APT: not-built is not inapt");
+});
+
+// ---------------------------------------------------------------------------------------
+// S5 (D4) — THE GATE JUDGES WHAT `up` WILL ACTUALLY DO, AND RUNS THE MODEL GATE DOCTOR NEVER RAN
+//
+// The defect: doctor judged only the DECLARATIONS, so a pair whose manifest declared a lane its
+// rendered compose could not answer passed doctor as APT and then failed inside `up` — and `certify`
+// reaches `up`, so certifying was blocked with it. Two RUNTIME checks close the gap, and neither
+// reimplements a rule: `addressable` uses `scripts/lane-services.mjs`'s own derivation (the same code
+// `up` runs) and `model-profile` uses `scripts/run-profile.mjs`'s own `verifyModel`/`profile`.
+// ---------------------------------------------------------------------------------------
+
+/** The check line for one id, found by the shape every check line has. */
+function checkLine(result, id) {
+  return result.lines.find((line) => new RegExp(`^(?:PASS|FAIL|NOTE|NOT MEASURED)\\s+${id} — `).test(line));
+}
+
+// ---- the throwaway synthetic pair, driven through the REAL door and a docker STUB on PATH -------
+
+/** The model the stub answers for RUN_ID=default: alpha-named services the reference pair never used. */
+const ALPHA_MODEL = {
+  name: "testenv",
+  networks: { testnet: { ipam: { config: [{ subnet: "10.213.240.0/24" }] } } },
+  services: {
+    "alpha-api": {
+      networks: { testnet: { ipv4_address: "10.213.240.10" } },
+      environment: {
+        DATABASE_URL: "postgres://alpha:alpha@alpha-db:5432/alpha_test",
+        ALPHA_TEST_DATABASE_URL: "postgres://alpha:alpha@alpha-db:5432/alpha_suite_test",
+      },
+      ports: [{ target: 4173, published: "4173" }],
+      volumes: [{ target: "/work", source: "/tmp/alpha/workdir" }],
+      healthcheck: { test: ["CMD-SHELL", "exit 0"] },
+    },
+    "alpha-db": {
+      environment: { POSTGRES_DB: "alpha_test" },
+      labels: { "testenv.run.id": "default" },
+      healthcheck: { test: ["CMD-SHELL", "pg_isready -U alpha"] },
+    },
+    "alpha-migrate": {
+      environment: { DATABASE_URL: "postgres://alpha:alpha@alpha-db:5432/alpha_test" },
+    },
+    "alpha-worker": {
+      environment: {
+        DATABASE_URL: "postgres://alpha:alpha@alpha-fe-db:5432/alpha_fe_test",
+        INGEST_API_BASE_URL: "http://10.213.240.10:4173",
+        PUBLIC_BASE_URL: "http://alpha-worker:8080",
+      },
+      healthcheck: { test: ["CMD-SHELL", "exit 0"] },
+    },
+    "alpha-fe-db": { environment: { POSTGRES_DB: "alpha_fe_test" } },
+    "alpha-extra": {
+      ports: [{ target: 80, published: "8088" }],
+      healthcheck: { test: ["CMD-SHELL", "exit 0"] },
+    },
+  },
+};
+
+function alphaManifest({ backend, backendSha, frontend, frontendSha, lane }) {
+  return `version: 1
+lane: [${lane.join(", ")}]
+collector: [alpha-db, alpha-api, alpha-migrate]
+components:
+  backend:
+    path: ${backend}
+    ref: ${backendSha}
+    service: alpha-api
+    database_service: alpha-db
+    migrate_service: alpha-migrate
+    builds: [alpha-api, alpha-migrate]
+    database: alpha
+    suite_database: alpha_suite
+    data_volume: alpha-data
+    volume_key: RUN_VOLUME_ALPHA
+    port_env: ALPHA_PORT
+    port_from: RUN_BACKEND_PORT
+    database_url_keys: [DATABASE_URL]
+    suite_database_url_keys: [ALPHA_TEST_DATABASE_URL]
+  frontend:
+    path: ${frontend}
+    ref: ${frontendSha}
+    service: alpha-worker
+    web_service: alpha-extra
+    database_service: alpha-fe-db
+    database: alpha_fe
+    data_volume: alpha-fe-data
+    volume_key: RUN_VOLUME_ALPHAFE
+    port_env: ALPHA_WEB_PORT
+    port_from: RUN_WEB_PORT
+    database_url_keys: [DATABASE_URL]
+`;
+}
+
+/** A `docker` that logs its argv and answers renders, the version probe and image reads — and acts on nothing else. */
+function alphaStub(logPath) {
+  return `#!/bin/sh
+printf '%s\\n' "$*" >> ${JSON.stringify(logPath)}
+case "$*" in
+  *"image inspect"*) printf '%s\\n' "sha256:${"a".repeat(64)}"; exit 0 ;;
+  *"info --format"*) printf '%s\\n' "27.4.1"; exit 0 ;;
+  *"config --format json"*) cat <<'__ALPHA_MODEL__'
+${JSON.stringify(ALPHA_MODEL, null, 2)}
+__ALPHA_MODEL__
+    exit 0 ;;
+  *"config -q"*) exit 0 ;;
+  *) echo "stub: docker call this case does not expect: $*" >&2; exit 1 ;;
+esac
+`;
+}
+
+/** The live synthetic pair: alpha-named services, a real index, and a docker stub FIRST on PATH. */
+function buildLivePair(t, { lane = ["alpha-db", "alpha-api"] } = {}) {
+  const base = mkdtempSync(path.join(os.tmpdir(), "doctor-s5-case-"));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+
+  const backend = path.join(base, "components", "backend");
+  const frontend = path.join(base, "components", "frontend");
+  for (const component of [backend, frontend]) {
+    mkdirSync(component, { recursive: true });
+    writeFileSync(path.join(component, "README.md"), "a component of the synthetic pair\n");
+  }
+  const backendSha = commitAll(backend, "the backend");
+  const frontendSha = commitAll(frontend, "the frontend");
+
+  const pairRoot = path.join(base, "pair");
+  mkdirSync(pairRoot, { recursive: true });
+  write(pairRoot, "pack.yaml", packYaml());
+  write(pairRoot, "docker-compose.test.yml", COMPOSE_FILE_TWO);
+  write(pairRoot, "compose/backend.include.yml", includeYaml("backend", "alpha/api"));
+  write(pairRoot, "compose/frontend.include.yml", includeYaml("frontend", "alpha/worker"));
+  write(pairRoot, ".env.test.backend", "DATABASE_URL=postgres://alpha\n");
+  write(pairRoot, ".env.test.frontend", "DATABASE_URL=postgres://alpha_fe\n");
+  write(pairRoot, "stubs/provider/cassette.json", "{}\n");
+  write(pairRoot, "contracts/stack-api.json", "{}\n");
+  write(pairRoot, "scenarios/alpha-agrees.test.mjs", CASE_FILE);
+  write(pairRoot, "repositories/manifest.yaml", alphaManifest({ backend, backendSha, frontend, frontendSha, lane }));
+  commitAll(pairRoot, "the synthetic pair");
+
+  const stubDirectory = path.join(base, "stub-bin");
+  mkdirSync(stubDirectory, { recursive: true });
+  const calls = path.join(base, "docker-calls.log");
+  const stub = path.join(stubDirectory, "docker");
+  writeFileSync(stub, alphaStub(calls));
+  chmodSync(stub, 0o755);
+  return { base, pairRoot, stubDirectory, calls };
+}
+
+/** Doctor as a human runs it: the real door, `TESTENV_PACK` naming the pair, the stub on `PATH`. */
+function runDoctorLive(fixture) {
+  const env = {
+    ...process.env,
+    TESTENV_PACK: fixture.pairRoot,
+    RUN_ID: "default",
+    PATH: `${fixture.stubDirectory}${path.delimiter}${process.env.PATH ?? ""}`,
+  };
+  delete env.DOCTOR_JSON;
+  return spawnSync("node", [path.join(ROOT, "scripts", "doctor.mjs")], { cwd: ROOT, encoding: "utf8", env });
+}
+
+test("S5: a pair whose declared lane names a service its rendered compose does not declare is NOT APT, and the same pair without the mismatch is APT", (t) => {
+  // THE CONTROL: the pair's declared lane is answered by the render → APT, exit 0. Without this half
+  // the refusal below could be proving something else in the fixture.
+  const control = buildLivePair(t, { lane: ["alpha-db", "alpha-api"] });
+  const apt = runDoctorLive(control);
+  assert.equal(apt.status, 0, `the control pair must be APT:\n${apt.stdout}\n${apt.stderr}`);
+  assert.match(apt.stdout, /^APT — every check passed\.$/m, apt.stdout);
+  assert.match(apt.stdout, /^PASS\s+addressable — /m, `the control pair's up path addresses every lane service: ${apt.stdout}`);
+  assert.match(apt.stdout, /^PASS\s+model-profile — /m, `the control pair's model IS the derivation: ${apt.stdout}`);
+
+  // THE MISMATCH: the manifest's lane names 'ghost-api', which the rendered model does not declare.
+  const broken = buildLivePair(t, { lane: ["alpha-db", "ghost-api", "alpha-api"] });
+  const refused = runDoctorLive(broken);
+  assert.equal(refused.status, 1, `doctor must refuse a pair whose up path cannot address its lane:\n${refused.stdout}\n${refused.stderr}`);
+  assert.match(refused.stdout, /^NOT APT — \d+ check\(s\) failed:$/m, refused.stdout);
+
+  const line = refused.stdout.split("\n").find((entry) => /^(?:PASS|FAIL|NOTE|NOT MEASURED)\s+addressable — /.test(entry));
+  assert.ok(line !== undefined, `the addressable check is reported: ${refused.stdout}`);
+  assert.match(line, /^FAIL\s+addressable — /, `a lane entry the render does not declare is a FAIL: ${line}`);
+  assert.ok(line.includes("ghost-api"), `the failure names the lane entry exactly as the manifest spelled it: ${line}`);
+  for (const rendered of Object.keys(ALPHA_MODEL.services)) {
+    assert.ok(line.includes(`'${rendered}'`), `the failure names the rendered service set — '${rendered}' is missing: ${line}`);
+  }
+
+  // NOTHING WAS STARTED: the stub recorded the version probe, image reads and RENDERS, and no compose act.
+  const recorded = readFileSync(broken.calls, "utf8").trim().split("\n").filter((entry) => entry !== "");
+  assert.ok(recorded.length > 0, "the stub recorded the calls the diagnosis made");
+  for (const entry of recorded) {
+    if (!entry.includes(" config ")) continue;
+    const tokens = entry.split(/\s+/);
+    const rest = tokens.slice(tokens.indexOf("config"));
+    assert.ok(
+      JSON.stringify(rest) === JSON.stringify(["config", "-q"]) || JSON.stringify(rest) === JSON.stringify(["config", "--format", "json"]),
+      `the only compose act doctor may take is a render, saw: ${entry}`,
+    );
+  }
+});
+
+test("S5: addressable PASSES naming what it cannot wait on and what up will not start", (t) => {
+  const pair = buildPair(t);
+  const model = modelJson();
+  delete model.services.frontend.healthcheck;
+  model.services["extra-service"] = { image: "fixture/extra:1" };
+  const run = fakeRuntime({
+    model,
+    components: { [pair.backend]: { head: pair.backendSha }, [pair.frontend]: { head: pair.frontendSha } },
+  });
+  const result = diagnose(pair, { run });
+
+  assert.equal(result.code, 0, result.out + result.err);
+  const line = checkLine(result, "addressable");
+  assert.ok(line !== undefined, `the addressable check is reported: ${result.out}`);
+  assert.match(line, /^PASS\s+addressable — /, `every lane entry is in the render, so it PASSES: ${line}`);
+  assert.ok(line.includes("'frontend'") && /NO healthcheck/i.test(line), `the lane service the render says declares no healthcheck is NAMED with the consequence: ${line}`);
+  assert.match(line, /never waited on/i, `and the reader is told it is not waited on: ${line}`);
+  for (const outside of ["db-backend", "db-frontend", "web", "extra-service"]) {
+    assert.ok(line.includes(`'${outside}'`), `a rendered service NOT in the lane is NAMED — '${outside}' is missing: ${line}`);
+  }
+  assert.match(line, /up does not start them/i, `and the reader is told up will not start them: ${line}`);
+  assert.ok(line.includes("docker compose config --format json"), `the PASS sentence names the command it actually ran: ${line}`);
+});
+
+test("S5: addressable is NOT MEASURED — never a FAIL — when the manifest is unreadable, no lane is declared, the render cannot run, or the render is not JSON", (t) => {
+  const components = (pair) => ({ [pair.backend]: { head: pair.backendSha }, [pair.frontend]: { head: pair.frontendSha } });
+
+  // (a) the manifest cannot be read.
+  const unreadable = buildPair(t);
+  write(unreadable.pairRoot, "repositories/manifest.yaml", "version: 1\nnot-a-manifest-key: 1\n");
+  const unreadableLine = checkLine(diagnose(unreadable), "addressable");
+  assert.ok(unreadableLine !== undefined, "the addressable check is reported when the manifest refuses");
+  assert.match(unreadableLine, /^NOT MEASURED\s+addressable — /, `an unreadable manifest is NOT MEASURED, never a FAIL: ${unreadableLine}`);
+
+  // (b) the pair declares no lane at all.
+  const noLane = buildPair(t);
+  write(
+    noLane.pairRoot,
+    "repositories/manifest.yaml",
+    manifestYaml({
+      backendPath: noLane.backend,
+      backendSha: noLane.backendSha,
+      frontendPath: noLane.frontend,
+      frontendSha: noLane.frontendSha,
+      lane: [],
+      collector: [],
+    }),
+  );
+  const noLaneResult = diagnose(noLane);
+  const noLaneLine = checkLine(noLaneResult, "addressable");
+  assert.match(noLaneLine, /^NOT MEASURED\s+addressable — /, `a pair declaring no lane is NOT MEASURED, never a FAIL: ${noLaneLine}`);
+  assert.match(noLaneLine, /declares no lane/, `and the reason is quoted: ${noLaneLine}`);
+  assert.doesNotMatch(noLaneResult.out, /NOT APT/, "no lane is an absence, not a failure");
+
+  // (c) the render cannot be run.
+  const noRender = buildPair(t);
+  const renderFail = diagnose(noRender, {
+    run: fakeRuntime({ components: components(noRender), compose: { status: 1, stdout: "", stderr: "boom\n" } }),
+  });
+  const renderFailLine = checkLine(renderFail, "addressable");
+  assert.match(renderFailLine, /^NOT MEASURED\s+addressable — /, `a render that exited non-zero is NOT MEASURED: ${renderFailLine}`);
+  assert.ok(renderFailLine.includes("docker compose config --format json"), `and it names the command it actually ran: ${renderFailLine}`);
+
+  // (d) the render is not parsable JSON.
+  const rawRender = buildPair(t);
+  const rawResult = diagnose(rawRender, {
+    run: fakeRuntime({ components: components(rawRender), renderOutput: "this is not json {{{" }),
+  });
+  const rawLine = checkLine(rawResult, "addressable");
+  assert.match(rawLine, /^NOT MEASURED\s+addressable — /, `unparsable JSON is NOT MEASURED, never a FAIL: ${rawLine}`);
+  assert.match(rawLine, /JSON/, `and the reason names what could not be read: ${rawLine}`);
+  assert.doesNotMatch(rawResult.out, /NOT APT/, "a render nobody could parse measured nothing");
+});
+
+test("S5: both new checks read the model through the same door, once, with TESTENV_COMPOSE_RENDER_ONLY=1 on EVERY invocation", (t) => {
+  const pair = buildPair(t);
+  const run = planFor(pair);
+  const result = diagnose(pair, { run });
+
+  const composeCalls = run.calls.filter((call) => call.command.endsWith("compose.sh"));
+  assert.deepEqual(
+    composeCalls.map((call) => call.args),
+    [["config", "-q"], ["config", "--format", "json"]],
+    "the existing render check keeps its own `config -q` call, and the new checks share ONE `config --format json` read",
+  );
+  for (const call of composeCalls) {
+    assert.equal(
+      call.options.env.TESTENV_COMPOSE_RENDER_ONLY,
+      "1",
+      `render-only on EVERY compose invocation, never a condition: ${JSON.stringify(call.args)}`,
+    );
+  }
+  // THE EXISTING RENDER SENTENCE IS UNTOUCHED: same PASS line, byte for byte.
+  const render = checkLine(result, "render");
+  assert.equal(
+    render,
+    `PASS         render — docker compose config -q rendered the resolved model through ${path.join(pair.pairRoot, "scripts", "compose.sh")} with TESTENV_COMPOSE_RENDER_ONLY=1, and that mode creates no host state`,
+    `the existing render check's sentence must not move: ${render}`,
+  );
+  // The ONE docker call that is not a compose call stays the ONLY docker call.
+  const dockerCalls = run.calls.filter((call) => call.command === "docker");
+  assert.equal(dockerCalls.length, 1, `the version probe is still the ONE docker call: ${JSON.stringify(dockerCalls.map((call) => call.args))}`);
+});
+
+test("S5: model-profile PASSES when the rendered model is the derivation, quoting the run identity it verified", (t) => {
+  const pair = buildPair(t);
+  const result = diagnose(pair);
+
+  assert.equal(result.code, 0, result.out + result.err);
+  const line = checkLine(result, "model-profile");
+  assert.ok(line !== undefined, `the model-profile check is reported: ${result.out}`);
+  assert.match(line, /^PASS\s+model-profile — /, `a model that IS the derivation PASSES: ${line}`);
+  assert.ok(line.includes("RUN_ID=default"), `the run identity it verified is quoted: ${line}`);
+  assert.ok(line.includes("project testenv"), `and the derived values it compared: ${line}`);
+  assert.ok(line.includes("subnet 10.213.240.0/24"), `and the subnet: ${line}`);
+  assert.ok(line.includes("docker compose config --format json"), `the sentence names the command it actually ran: ${line}`);
+});
+
+test("S5: model-profile FAILS when the rendered model is not this run's derivation, listing each failing subject", (t) => {
+  const pair = buildPair(t);
+  const model = modelJson();
+  model.name = "some-other-project";
+  model.networks.testnet.ipam.config[0].subnet = "10.213.1.0/24";
+  const run = fakeRuntime({
+    model,
+    components: { [pair.backend]: { head: pair.backendSha }, [pair.frontend]: { head: pair.frontendSha } },
+  });
+  const result = diagnose(pair, { run });
+
+  assert.equal(result.code, 1, result.out + result.err);
+  const line = checkLine(result, "model-profile");
+  assert.match(line, /^FAIL\s+model-profile — /, `a model that is not the derivation is a FAIL: ${line}`);
+  assert.ok(line.includes("compose project name"), `each failing subject is listed — the project: ${line}`);
+  assert.ok(line.includes("testnet subnet"), `each failing subject is listed — the subnet: ${line}`);
+  assert.ok(line.includes("some-other-project"), `the value found is quoted: ${line}`);
+  assert.ok(line.includes("10.213.1.0/24"), `and the value derived beside it: ${line}`);
+  assert.match(result.out, /^NOT APT — \d+ check\(s\) failed:$/m);
+  assert.match(checkLine(result, "addressable"), /^PASS\s+addressable — /, "the lane is still addressable; the failure is the derivation");
+});
+
+test("S5: model-profile is NOT MEASURED when the derivation is unreadable — never a PASS and never a FAIL", (t) => {
+  const pair = buildPair(t);
+  const withoutVolumeKey = manifestYaml({
+    backendPath: pair.backend,
+    backendSha: pair.backendSha,
+    frontendPath: pair.frontend,
+    frontendSha: pair.frontendSha,
+  }).replace("    volume_key: RUN_VOLUME_FRONTEND\n", "");
+  write(pair.pairRoot, "repositories/manifest.yaml", withoutVolumeKey);
+  const result = diagnose(pair);
+
+  const line = checkLine(result, "model-profile");
+  assert.match(line, /^NOT MEASURED\s+model-profile — /, `a derivation that cannot be read is NOT MEASURED: ${line}`);
+  assert.match(line, /volume_key/, `and the sentence quotes the refusal that names what was missing: ${line}`);
+  assert.equal(result.code, 1, result.out + result.err);
+  assert.match(result.out, /^NOT MEASURED — \d+ check\(s\) could not be looked at:$/m, "NOT MEASURED still exits 1");
+  assert.doesNotMatch(result.out, /NOT APT/, "a derivation nobody could read is an absence, not a failure");
 });
