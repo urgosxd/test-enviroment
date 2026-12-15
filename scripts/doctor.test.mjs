@@ -1,6 +1,6 @@
 /**
  * @file scripts/doctor.test.mjs
- * @description WHAT `doctor` MUST SAY, proven offline: the five groups, the three-valued verdict, the
+ * @description WHAT `doctor` MUST SAY, proven offline: the four groups, the three-valued verdict, the
  * exit codes, the machine rendering, and the fact that a diagnosis writes nothing at all.
  *
  * ## What this file is
@@ -233,7 +233,7 @@ function assertNotApt(result, needles) {
 // The three verdicts
 // ---------------------------------------------------------------------------------------
 
-test("S7: a well-formed pair is APT — exit 0, five groups, and the verdict as the last line", (t) => {
+test("S7: a well-formed pair is APT — exit 0, four groups, and the verdict as the last line", (t) => {
   const pair = buildPair(t);
   const run = planFor(pair);
   const result = diagnose(pair, { run });

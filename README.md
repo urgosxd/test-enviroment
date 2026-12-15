@@ -1,11 +1,12 @@
 # testenv — one multi-repository scenario, nothing else
 
-This repository is a **system-test environment**: it brings a two-repository stack up, runs **ONE**
-scenario that proves the two products agree, writes down what those two proved together, decides
-whether that record may still be cited, and takes the stack down — `up`, `scenario`, `certify`,
-`citation`, `down`. That is the whole surface.
+This repository is a **system-test environment**: it answers whether the pair is apt to be run, brings
+a two-repository stack up, runs **ONE** scenario that proves the two products agree, writes down what
+those two proved together, decides whether that record may still be cited, and takes the stack down —
+`doctor`, `up`, `scenario`, `certify`, `citation`, `down`. That is the whole surface.
 
 ```bash
+./bin/testenv doctor      # is this pair apt to be run — read-only, before anything starts
 ./bin/testenv up          # bring the stack up, wait on Docker's health, seed its Stack
 ./bin/testenv scenario    # run the ONE multi-repository case against it
 ./bin/testenv certify     # write down what those two proved together, and what they did not
@@ -23,7 +24,7 @@ binding two component tree identities to one bring-up and one scenario, and a ch
 whether that record may still be cited. The previous history of this repository carried the ladder
 itself — a suite of gates over the environment's own rules, a census, an evidence register and the
 records that justified them — and all of that was deleted; the copy that still has it is the archive
-at `/home/urgosxd/Desktop/ofk/_archive-pre-reset/core`. A verb that is not one of the five above is
+at `/home/urgosxd/Desktop/ofk/_archive-pre-reset/core`. A verb that is not one of the six above is
 refused rather than unimplemented.
 
 ## The topology

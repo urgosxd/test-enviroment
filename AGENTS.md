@@ -8,11 +8,12 @@
 > the cases import (`scenarios/lib/lane.mjs`).
 
 This repository holds **only the system-test environment**, and it does exactly one thing:
-`./bin/testenv up`, `./bin/testenv scenario`, `./bin/testenv certify`, `./bin/testenv citation` and
-`./bin/testenv down`. One multi-repository scenario, nothing else. There is no ladder and no feature
-validation here: what exists is ONE record per feature, binding two component tree identities to one
-bring-up and one scenario, and a check that decides whether that record may still be cited. The
-ladder that used to be here is preserved at `/home/urgosxd/Desktop/ofk/_archive-pre-reset/core`.
+`./bin/testenv doctor`, `./bin/testenv up`, `./bin/testenv scenario`, `./bin/testenv certify`,
+`./bin/testenv citation` and `./bin/testenv down`. One multi-repository scenario, nothing else. There
+is no ladder and no feature validation here: what exists is ONE record per feature, binding two
+component tree identities to one bring-up and one scenario, and a check that decides whether that
+record may still be cited. The ladder that used to be here is preserved at
+`/home/urgosxd/Desktop/ofk/_archive-pre-reset/core`.
 
 ## The topology
 
@@ -44,14 +45,17 @@ rules can only answer for a layout that has them.
   and the contract for writing one is the pair's `AGENTS.md`. What stays here is the lane library
   (`scenarios/lib/lane.mjs`) — machinery, imported by the cases through `TESTENV_LANE` — plus the
   derivation and the CLI. Adding a case to this tree would be adding one to a frozen repository.
-- **Five verbs, and only five.** `scripts/cli.mjs`'s command table holds `up`, `scenario`,
+- **Six verbs, and only six.** `scripts/cli.mjs`'s command table holds `doctor`, `up`, `scenario`,
   `certify`, `citation` and `down`; the `Makefile` holds exactly the recipes they call. The number is
   not free: a new verb is a decision about what this repository is, not a convenience, and each of
-  the five exists to answer a question the other four cannot — `up` (is the stack healthy, and is
-  the Stack seeded), `scenario` (do the two products agree on the one flow — the cases live in the
-  PAIR and are discovered there), `certify` (which bytes of which two components did that, and can an
-  image prove it came from them), `citation` (may that record be cited TODAY), `down` (stop without
-  destroying a schema). Do not add a sixth to serve a single investigation.
+  the six exists to answer a question the other five cannot — `doctor` (is this pair apt to be run,
+  answered BEFORE anything starts), `up` (is the stack healthy, and is the Stack seeded), `scenario`
+  (do the two products agree on the one flow — the cases live in the PAIR and are discovered there),
+  `certify` (which bytes of which two components did that, and can an image prove it came from them),
+  `citation` (may that record be cited TODAY), `down` (stop without destroying a schema). The sixth
+  verb is the human's explicit decision, and the reason is the defect it removes: a wrong pair must
+  fail at the DECLARATION and not inside compose, because a human should never have to read a docker
+  error to discover that a role never resolved.
 - **`./bin/testenv` is the only entry point** for those verbs. Do not teach a human to type `make`;
   the Makefile is the mechanism behind the CLI and has no help surface of its own.
 - **Two doors, one job each: compose acts go through `scripts/compose.sh`, image acts through

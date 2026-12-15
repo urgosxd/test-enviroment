@@ -1,5 +1,6 @@
-# testenv — the recipes behind the five verbs.
+# testenv — the recipes behind the six verbs.
 #
+#   ./bin/testenv doctor      answer ONE question: is this pair apt to be run
 #   ./bin/testenv up          bring the stack up and seed its Stack
 #   ./bin/testenv scenario    run the one multi-repository case against it
 #   ./bin/testenv certify     write down what those two proved together, and what they did not
@@ -7,12 +8,12 @@
 #   ./bin/testenv down        stop and remove the containers and the network, keeping volumes
 #
 # `./bin/testenv` is the ONLY entry point a human types. These recipes are the mechanism behind it,
-# and there is no `help` target: the five verbs ARE the surface, and `./bin/testenv help` is the
+# and there is no `help` target: the six verbs ARE the surface, and `./bin/testenv help` is the
 # page that describes them.
 #
-# `certify` is the ONLY one of the five that orchestrates others — the phases `plan`, `stamps` and
+# `certify` is the ONLY one of the six that orchestrates others — the phases `plan`, `stamps` and
 # `record`, plus the `up` and `scenario` recipes reached through `$(MAKE)` — because a certification
-# is a SEQUENCE, and the order is part of the proof; the other four are one step each.
+# is a SEQUENCE, and the order is part of the proof; the other five are one step each.
 #
 # ## The invariant
 #
@@ -92,7 +93,7 @@ FRONTEND_SERVICES := postgres-agentdoc server web
 # host directory, so two runs never share a workspace.
 PROVIDER_MODE_FILE := $(RUN_WORKDIR)/provider-mode
 
-.PHONY: up repos scenario certify citation down
+.PHONY: doctor up repos scenario certify citation down
 
 # BRING IT UP. Order is the dependency order, not a convenience: the database must be HEALTHY before
 # the schema runner connects, the schema must be replayed before the listener touches `wiki.*`, and
@@ -216,3 +217,18 @@ certify:
 # it. The verdict line (`citation: CITABLE` / `citation: REFUSED - <reason>`) is printed here verbatim.
 citation:
 	@node scripts/citation.mjs
+
+# ANSWER ONE QUESTION, READ-ONLY: is this pair apt to be run? A READ AND NOTHING ELSE — no docker call of
+# its own beyond the version probe, no compose up, no build, and no write anywhere, not even the run's
+# work directory: the render goes through `scripts/compose.sh` with `TESTENV_COMPOSE_RENDER_ONLY=1` on
+# every invocation, which is the mode that skips the door's one filesystem write. The checks, the three
+# verdict words and the reduction live in `scripts/doctor.mjs`, which says what each one refuses; this
+# recipe is only the door, and it is the door because `./bin/testenv` is the one entry point a human types.
+#
+# `--json` travels as `DOCTOR_JSON=1` on the environment, exported by `./bin/testenv`, exactly as
+# `citation`'s three inputs do. The recipe passes no argument and takes none.
+#
+# The recipe has NO prerequisite and is wired into nothing: a `doctor` that ran as part of `up` would be
+# a check nobody asked for, and the whole point of the verb is that a human runs it BEFORE anything starts.
+doctor:
+	@node scripts/doctor.mjs

@@ -989,15 +989,15 @@ test("S7: through the CLI, a missing --certificate starts NOTHING, and a citatio
   assert.match(errAfter.join(""), /That is exit 1, not 2/);
 });
 
-test("S8: the index page lists five verbs in one sentence, and citation's page says what it guarantees and what it does not", () => {
+test("S8: the index page lists six verbs in one sentence, and citation's page says what it guarantees and what it does not", () => {
   const index = helpText();
   assert.match(
     index,
-    /^testenv — bring the stack up, run ONE multi-repository scenario, certify what it tested, cite the record, and take it down$/m,
-    "the first line is ONE sentence naming all five verbs",
+    /^testenv — check whether the pair is apt, bring the stack up, run ONE multi-repository scenario, certify what it tested, cite the record, and take it down$/m,
+    "the first line is ONE sentence naming all six verbs",
   );
   const listed = index.split("\n").filter((line) => /^ {4}\.\/bin\/testenv \w+/.test(line)).map((line) => line.trim().split(/\s+/)[1]);
-  assert.deepEqual(listed, ["up", "scenario", "certify", "citation", "down"], "five verbs, in the order they are used");
+  assert.deepEqual(listed, ["doctor", "up", "scenario", "certify", "citation", "down"], "six verbs, in the order they are used");
 
   const page = commandHelp(parse(["citation", "--help"]).command);
   assert.match(page, /make target: citation/);

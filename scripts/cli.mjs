@@ -5,8 +5,8 @@
  *
  * ## What this file is
  *
- * The validated front-end a human types as `./bin/testenv`. It owns the command list below — `up`,
- * `scenario`, `certify`, `citation`, `down` — and each of them dispatches to the make target of the
+ * The validated front-end a human types as `./bin/testenv`. It owns the command list below — `doctor`,
+ * `up`, `scenario`, `certify`, `citation`, `down` — and each of them dispatches to the make target of the
  * same name, with the same environment, propagating its stdout, stderr and exit code. The RECIPES
  * live in the `Makefile` (one place, one compose entry point); this file validates the input BEFORE a
  * child process exists, so a typo is exit 2 with nothing started rather than a half-built stack.
@@ -77,6 +77,11 @@ export const FLAGS = Object.freeze({
   certificate: { kind: "value", metavar: "<path>", summary: "the record to cite: its certificate.json, or the certificate.txt beside it" },
   sha256: { kind: "value", metavar: "<hash>", summary: "the sha256 of the bytes you are citing — accepted with or without the `sha256:` prefix, and refused when it is not what the named file hashes to" },
   "local-only": { kind: "boolean", summary: "claim a LOCAL-ONLY record in this same act — the claim is the human's, and the tool never adds it" },
+  // A RENDERING, not a decision: the same checks and the same verdict, formatted for a machine. Both
+  // halves are required — this table and the `parse()` line below — because a flag declared here and
+  // never read is silently dropped, and `scripts/certify.test.mjs` compares this table's keys to the
+  // sentence the help page prints, so the two cannot drift.
+  json: { kind: "boolean", summary: "emit the same checks and the same verdict as JSON, machine-readably — one computation, two renderings" },
 });
 
 /**
@@ -231,6 +236,37 @@ export const COMMANDS = Object.freeze([
       "it does not refuse to run with the stack already down — compose reports that, and it is not an error",
     ],
   },
+  {
+    name: "doctor",
+    target: "doctor",
+    flags: ["json"],
+    // NO `refusalIsMisuse`, for the measured reason `certify` and `citation` state: GNU make folds EVERY
+    // failed recipe into exit 2 and cannot tell a NOT APT verdict from misuse. A doctor that measured the
+    // pair and answered NOT APT has ANSWERED (exit 1); the exit 2s are the invocations this file refuses
+    // before a child process exists.
+    summary: "Answer ONE question, read-only: is this pair apt to be run — and say what could not be looked at",
+    exitCodes: [
+      "0  APT — every check passed",
+      "1  NOT APT or NOT MEASURED — the block names the declaration that did not resolve, or the check that could not be looked at",
+      "2  misuse: an unknown flag, or a value given to a boolean — nothing was measured and nothing was started",
+    ],
+    guarantees: [
+      "the pair is DECLARED and resolvable: every path and role its `pack.yaml` declares resolves to a tracked path of the pair, and every `include:` of its declared compose file — each `path:` and each `env_file:` — resolves against the directory of the file that declares it, which is what compose does with an included file",
+      "each component the pair's manifest declares is measured on four facts: its clone exists, its declared ref EXISTS in that clone, the checkout is AT that ref (a detached HEAD is normal here and never a failure), and whether the tree carries tracked modifications — and a dirty tree is REPORTED with the words LOCAL-ONLY, because a record made over it would describe bytes nobody can check out",
+      "the pair's `scenarios/` holds at least one case file, the files found are NAMED, and every case reaches the lane through `TESTENV_LANE`, which is the contract the pair's own AGENTS.md states",
+      "when docker can be measured: `docker info --format '{{.ServerVersion}}'` answers (the one docker call that is not a compose call) and `docker compose config -q` renders the pair's model through `scripts/compose.sh` in render-only mode, the mode that creates no host state",
+      "it is READ-ONLY: nothing is started, nothing is written and no host directory is created, ever — the render runs with `TESTENV_COMPOSE_RENDER_ONLY=1` on EVERY invocation rather than as a condition of this one",
+      "the verdict is one of three words and the reduction is declared: any FAILED check gives NOT APT, otherwise one check that could not be looked at gives NOT MEASURED, and only a pair that was measured throughout is APT",
+      "one computation, two renderings: `--json` prints the same checks, the same counts and the same verdict as JSON, and no check is re-read for it",
+    ],
+    doesNot: [
+      "it does not prove the stack works — `up` and `scenario` decide that, and this verb promises nothing about either",
+      "it does not build, pull, start or stop anything, and it never touches a volume",
+      "it does not run the components' own suites, prove their contracts, drive a browser flow or say anything about a real vendor integration",
+      "it does not judge a certificate or a record: whether a record may be cited TODAY is `citation`, and nothing here speaks to it",
+      "it does not repair anything: a declaration it refuses is a human edit to the pair's descriptor, to its compose file or to the manifest",
+    ],
+  },
 ]);
 
 const BY_NAME = new Map(COMMANDS.map((command) => [command.name, command]));
@@ -261,7 +297,7 @@ function usageLine(command) {
 /** The index: every verb, what each one takes, and the two exit codes that are not success. */
 export function helpText() {
   const lines = [];
-  lines.push("testenv — bring the stack up, run ONE multi-repository scenario, certify what it tested, cite the record, and take it down");
+  lines.push("testenv — check whether the pair is apt, bring the stack up, run ONE multi-repository scenario, certify what it tested, cite the record, and take it down");
   lines.push("");
   lines.push("  usage:  testenv <command> [flags]");
   lines.push("          testenv help [<command>]      this index, or one command's page");
@@ -271,6 +307,7 @@ export function helpText() {
   lines.push("  name (one owner of the recipe, one compose entry point) and propagates its exit code.");
   lines.push("");
   lines.push("  THE RUN");
+  lines.push("    ./bin/testenv doctor      answer ONE question, read-only: is this pair apt to be run");
   lines.push("    ./bin/testenv up          bring the stack up and seed its Stack");
   lines.push("    ./bin/testenv scenario    run the one multi-repository case against it");
   lines.push("    ./bin/testenv certify     write down what those two proved together, and what they did not");
@@ -471,6 +508,10 @@ export function parse(argv, baseEnv = process.env) {
   const sha256 = provided.get("sha256");
   if (sha256 !== undefined) env.CITATION_SHA256 = sha256;
   if (provided.get("local-only") === true) env.CITATION_LOCAL_ONLY = "1";
+  // THE RENDERING travels the same way: a boolean is a mode claimed by its PRESENCE, and the child reads
+  // the environment it already reads (`DOCTOR_JSON`), exactly as `certify`, `citation` and `scenario` hand
+  // their inputs down. `--json` wins over the variable when both are present, because the human typed it.
+  if (provided.get("json") === true) env.DOCTOR_JSON = "1";
 
   return { kind: "dispatch", command, env };
 }

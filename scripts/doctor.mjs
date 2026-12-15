@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * @file scripts/doctor.mjs
- * @description IS THIS PAIR APT TO BE RUN? — one read-only answer, in five groups, three words.
+ * @description IS THIS PAIR APT TO BE RUN? — one read-only answer, in four groups, three words.
  *
  * ## The question, and the defect it removes
  *
@@ -35,7 +35,7 @@
  *     it reads a version and nothing else. It is declared here and on the verb's page, because a probe
  *     a reader cannot enumerate is a probe they have to take on trust.
  *
- * ## The five groups, and what each check is allowed to say
+ * ## The four groups, and what each check is allowed to say
  *
  * DECLARATIONS — the descriptor through `scripts/pack.mjs`'s own `load()` (its problems are one FAIL
  * line EACH, quoted verbatim: they already name class, path and role); then every declared path, where

@@ -1166,7 +1166,7 @@ test("PRESERVE: --run-id and --scenario behave exactly as they did", () => {
     () => parse(["up", "--nonsense"]),
     {
       message:
-        "testenv: 'nonsense' is not a flag.\n  the flags are: --run-id, --scenario, --feature, --working-tree, --replace, --certificate, --sha256, --local-only",
+        "testenv: 'nonsense' is not a flag.\n  the flags are: --run-id, --scenario, --feature, --working-tree, --replace, --certificate, --sha256, --local-only, --json",
     },
   );
   // AND THE SENTENCE IS THE WHOLE TABLE, in the table's own order. The pin above is one string; this is
@@ -1189,6 +1189,19 @@ test("PRESERVE: --run-id and --scenario behave exactly as they did", () => {
   assert.equal(parse(["--help"]).kind, "help");
   assert.equal(parse(["help", "up"]).kind, "help-command");
   assert.equal(parse(["up", "--help"]).kind, "help-command");
+});
+
+test("PRESERVE: a flag belongs to the verb that DECLARES it — and declaring it is only half the plumbing", () => {
+  // THE SHARED PARSER, proven by hand by the independent verifier and pinned here because no other
+  // committed test held it: `--json` is doctor's flag, and every verb that does not declare it REFUSES
+  // it by name. The sentence names the verb AND the flag, so a reader is told both halves of the
+  // mistake — an unknown-flag refusal that never said which verb would send them to the wrong page.
+  assert.throws(() => parse(["up", "--json"]), /'up' does not take '--json'/);
+  assert.throws(() => parse(["up", "--json"]), /up takes: --run-id/, "the refusal lists what that verb does take");
+
+  // AND THE TABLE ALONE IS NOT THE PLUMBING: a FLAGS entry with no `parse()` line is silently dropped,
+  // so what proves the line is there is the VALUE the child reads — not the entry, and not the page.
+  assert.equal(parse(["doctor", "--json"]).env.DOCTOR_JSON, "1");
 });
 
 // ---------------------------------------------------------------------------------------
