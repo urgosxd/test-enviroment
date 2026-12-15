@@ -93,11 +93,24 @@
  * Exit: 0 green (or listed/checked), 1 a case failed or the transport did, 2 misuse — an unknown
  * case, an unknown argument, an endpoint that cannot be derived, or a pair whose case directory
  * holds no case at all. Nothing is measured and nothing is started on 2.
+ *
+ * ## The run's STATUS RECORD, and why the verdict is written down
+ *
+ * GNU make reports EVERY failed recipe as exit 2, so a caller that only sees this process's status
+ * cannot tell a case that FAILED from an invocation that was wrong — and reading the first as the
+ * second tells a developer to fix their typing when the code is what broke. So every outcome that
+ * reached the lane writes {@link writeScenarioStatus}'s record into the run's own artifact
+ * directory, BESIDE `stack-id.txt` and never inside a per-invocation stamp, and carries the VERDICT
+ * (`green` / `red` / `refused`) next to the runner's OWN exit code — a bare number could not keep a
+ * refusal at 2 while a RED run becomes 1.
+ *
+ * Writing it is BEST EFFORT and never fatal: this library's exit code is decided by the run, not by
+ * whether a file could be written.
  */
 
 import { spawnSync } from "node:child_process";
 import nodeHttp from "node:http";
-import { mkdirSync, readdirSync, statSync } from "node:fs";
+import { mkdirSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -1067,6 +1080,98 @@ export function artifactDirectory(env = process.env) {
   return directory;
 }
 
+/** The status record's decided name: ONE file, in the run's own artifact directory. */
+const SCENARIO_STATUS_FILE = "scenario-status.json";
+
+/** The verdicts a record may carry — CLOSED, because a caller's 2-versus-1 decision reads it. */
+const SCENARIO_VERDICTS = ["green", "red", "refused"];
+
+/**
+ * The run's UN-STAMPED artifact directory — the directory the Makefile calls
+ * `$(RUN_ARTIFACTS_PATH)`, the one `up` writes `stack-id.txt` into.
+ *
+ * Derived from the SAME single source of truth the Makefile reads (`scripts/run-profile.mjs`'s
+ * `profile()`), never composed here and never reused from {@link artifactDirectory}: that one answers
+ * the STAMPED per-invocation directory the JUnit report lands in, and a record written there would be
+ * invisible to the next invocation — which is the whole point of clearing it between runs.
+ *
+ * `pair` exists for the same reason `profile()` takes one: a caller that already resolved the pair
+ * hands it over, and a hermetic test can answer with a fixture instead of a product checkout.
+ *
+ * @param {NodeJS.ProcessEnv} [env]
+ * @param {object} [pair] - the pair's vocabulary; read from the manifest when absent
+ * @returns {string} absolute path
+ */
+export function runArtifactsDirectory(env = process.env, pair = undefined) {
+  const values = profile(env.RUN_ID, pair ?? pairView(), { root: REPO_ROOT });
+  return path.join(REPO_ROOT, values.RUN_ARTIFACTS_PATH);
+}
+
+/**
+ * Write the run's status record into `directory`, creating it if it is missing, and answer its path.
+ *
+ * THE SCHEMA IS CLOSED and every key is always present, `null` included:
+ *
+ *   {"verdict":"green"|"red"|"refused", "code":<integer|null>, "label":<string|null>,
+ *    "report":<repo-relative JUnit path|null>, "reason":<string|null>, "finished":<ISO-8601 UTC>}
+ *
+ * `code` is the RUNNER'S own exit status, never the caller's normalised 1 and never make's 2; it is
+ * `null` for a refusal, which measured nothing.
+ *
+ * ATOMIC ENOUGH TO BE READ WHILE IT IS WRITTEN: the record is written to a temporary file in the SAME
+ * directory and then `rename`d over the target, so a reader sees either the previous record or this
+ * one — never a half-written file, and never an empty one after a failed write.
+ *
+ * @param {string} directory - the run's UN-STAMPED artifact directory
+ * @param {{verdict: string, code?: number|null, label?: string|null, report?: string|null, reason?: string|null}} outcome
+ * @returns {string} the record's absolute path
+ */
+export function writeScenarioStatus(directory, outcome) {
+  const verdict = outcome?.verdict;
+  if (!SCENARIO_VERDICTS.includes(verdict)) {
+    throw new TypeError(
+      `${SCENARIO_STATUS_FILE}: '${verdict}' is not a verdict this record can carry (${SCENARIO_VERDICTS.join(", ")})`,
+    );
+  }
+  const record = {
+    verdict,
+    code: outcome.code ?? null,
+    label: outcome.label ?? null,
+    report: outcome.report ?? null,
+    reason: outcome.reason ?? null,
+    finished: new Date().toISOString(),
+  };
+  mkdirSync(directory, { recursive: true });
+  const target = path.join(directory, SCENARIO_STATUS_FILE);
+  const temporary = path.join(directory, `.${SCENARIO_STATUS_FILE}.${process.pid}.${Date.now()}.tmp`);
+  writeFileSync(temporary, `${JSON.stringify(record)}\n`, "utf8");
+  renameSync(temporary, target);
+  return target;
+}
+
+/**
+ * Record one outcome of this invocation, BEST EFFORT: a record that cannot be written never changes
+ * this process's exit status, and `quiet` is what a refusal passes so its own sentence stays the only
+ * line on stderr.
+ *
+ * @param {NodeJS.ProcessEnv} env
+ * @param {object} outcome - the record's fields, see {@link writeScenarioStatus}
+ * @param {{quiet?: boolean}} [options]
+ * @returns {string|undefined} the record's path when it was written
+ */
+function recordLaneOutcome(env, outcome, { quiet = false } = {}) {
+  try {
+    return writeScenarioStatus(runArtifactsDirectory(env), outcome);
+  } catch (error) {
+    if (!quiet) {
+      console.error(
+        `lane: the run's status record could not be written (${error.message}); the verdict above stands, and the record is absent`,
+      );
+    }
+    return undefined;
+  }
+}
+
 /**
  * The reporters the INSTALLED Node supports — measured, never assumed: `--test-reporter=junit` and
  * `--test-reporter-destination` exist from Node 20, and on anything older the launcher runs the
@@ -1174,10 +1279,28 @@ function checkCommand(env, known = undefined) {
   return 0;
 }
 
-/** A refusal printed as the misuse it is, and its exit code — the ONE place the 2 is decided. */
-function refusalExit(error) {
+/**
+ * A refusal printed as the misuse it is, and its exit code — the ONE place the 2 is decided.
+ *
+ * `record` is given only by `run`, the one subcommand whose outcome the caller reads back from disk:
+ * `list` refuses without claiming anything about a run, so it writes no record. Passing it here (and
+ * not at each of `run`'s refusal sites) is what keeps every refusal carrying the same schema, and the
+ * write is QUIET so the sentence a human is reading is the only line on stderr.
+ *
+ * @param {unknown} error
+ * @param {{env: NodeJS.ProcessEnv, label?: string|null}} [record]
+ * @returns {number}
+ */
+function refusalExit(error, record = undefined) {
   if (!(error instanceof LaneRefusal)) throw error;
   console.error(`lane: REFUSE — ${error.message}`);
+  if (record !== undefined) {
+    recordLaneOutcome(
+      record.env,
+      { verdict: "refused", code: null, label: record.label ?? null, report: null, reason: error.message },
+      { quiet: true },
+    );
+  }
   return 2;
 }
 
@@ -1206,6 +1329,9 @@ function listCommand(env) {
 
 /** `run [<name>]`: node's own runner over one case, or every case, with the report beside them. */
 function runCommand(name, env) {
+  // The label this invocation runs under, decided ONCE: it names the report, the record and the
+  // refusal, so no two of them can disagree about which case was asked for.
+  const label = name === null ? "all" : name;
   // THE POPULATION AND THE INVOCATION ARE CHECKED BEFORE ANYTHING RUNS. A pair with no case file is
   // not a failed check — no child ever ran — so it is misuse (2), and it is decided BEFORE an endpoint
   // is derived: a lane that holds no case cannot be blamed for a red.
@@ -1213,16 +1339,16 @@ function runCommand(name, env) {
   try {
     directory = caseDirectory({ env });
   } catch (error) {
-    return refusalExit(error);
+    return refusalExit(error, { env, label });
   }
   const population = casePopulation(directory);
-  if (population.kind !== "ok") return refusalExit(populationRefusal(population));
+  if (population.kind !== "ok") return refusalExit(populationRefusal(population), { env, label });
   if (name !== null && !population.names.includes(name)) {
-    console.error(
-      `lane: REFUSE — there is no case "${name}" in the PAIR's case directory ${population.directory} (${path.join(population.directory, `${name}${CASE_SUFFIX}`)} does not exist).`,
-    );
+    const reason = `there is no case "${name}" in the PAIR's case directory ${population.directory} (${path.join(population.directory, `${name}${CASE_SUFFIX}`)} does not exist).`;
+    console.error(`lane: REFUSE — ${reason}`);
     console.error(`  available: ${population.names.join(", ")}`);
     console.error("  nothing was read from the lane and nothing was started");
+    recordLaneOutcome(env, { verdict: "refused", code: null, label, report: null, reason }, { quiet: true });
     return 2;
   }
   try {
@@ -1230,7 +1356,7 @@ function runCommand(name, env) {
     // case (1) — and the population already read is handed over, so the directory is listed once.
     checkCommand(env, population);
   } catch (error) {
-    return refusalExit(error);
+    return refusalExit(error, { env, label });
   }
 
   const files =
@@ -1238,7 +1364,6 @@ function runCommand(name, env) {
       ? population.names.map((entry) => path.join(directory, `${entry}${CASE_SUFFIX}`))
       : [path.join(directory, `${name}${CASE_SUFFIX}`)];
 
-  const label = name === null ? "all" : name;
   const report = path.join(artifactDirectory(env), `scenario-${label}-junit.xml`);
   const reporters = reporterSupport();
   if (!reporters.supported) {
@@ -1260,6 +1385,16 @@ function runCommand(name, env) {
     return 1;
   }
   const code = result.status ?? 1;
+  // THE OUTCOME IS RECORDED BEFORE IT IS ANNOUNCED, and before this function answers: the caller that
+  // only sees a status reads this file, and a record written after the sentence could be missing in a
+  // run whose stdout was already read.
+  recordLaneOutcome(env, {
+    verdict: code === 0 ? "green" : "red",
+    code,
+    label,
+    report: reporters.supported ? path.relative(REPO_ROOT, report) : null,
+    reason: null,
+  });
   console.log(
     code === 0
       ? `lane: GREEN — the runner exited 0${reporters.supported ? `; report ${path.relative(REPO_ROOT, report)}` : ""}`

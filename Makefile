@@ -157,7 +157,21 @@ repos:
 # THIS checkout derives the endpoints, finds the case files in the pair the selector chose, validates
 # the invocation, derives the report path and spawns the runner (exporting its own absolute path as
 # `TESTENV_LANE`). `SCENARIO=<name>` runs one case, outside `--scenario <name>` on the CLI.
+#
+# THE STATUS RECORD IS CLEARED FIRST, and that is not tidiness: `scenarios/lib/lane.mjs` writes
+# `$(RUN_ARTIFACTS_PATH)/scenario-status.json` for every outcome that reached the lane, so a record
+# left by an earlier run is the one thing that could be read as THIS run's verdict. `make` cannot tell
+# a failed case from a typo (it reports every failed recipe as 2), so the caller reads that file
+# instead — and a stale GREEN would be the same lie in the other direction.
+#
+# The empty-expansion guard is here because `$(RUN_ARTIFACTS_PATH)` is DERIVED: if `run-profile`
+# cannot answer, `mkdir -p` would be given nothing and `rm -f $(RUN_ARTIFACTS_PATH)/scenario-status.json`
+# would name a file at the filesystem root. Nothing may be cleared, and nothing may run, until the run
+# has a directory.
 scenario:
+	@test -n "$(RUN_ARTIFACTS_PATH)" || { echo "scenario: RUN_ARTIFACTS_PATH is empty, so this run has no artifact directory to clear and nothing was started" >&2; exit 2; }
+	@mkdir -p $(RUN_ARTIFACTS_PATH)
+	@rm -f $(RUN_ARTIFACTS_PATH)/scenario-status.json
 	@node scenarios/lib/lane.mjs run $(SCENARIO)
 
 # Stops and removes the containers and the project network. NEVER `-v`: a stray `down` must not be
