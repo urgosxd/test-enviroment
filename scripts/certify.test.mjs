@@ -49,6 +49,7 @@ import {
   recordNamesUnder,
 } from "./certify.mjs";
 import { treeIdentity, headTreeHash, CLEAN_DIFF_HASH, CLEAN_UNTRACKED_DIGEST } from "./repositories.mjs";
+import { tagOf } from "./image-tag.mjs";
 import { parse, main as cliMain, commandHelp, FLAGS } from "./cli.mjs";
 
 // ---------------------------------------------------------------------------------------
@@ -86,11 +87,20 @@ const CLEAN = () => [component("backend", BACKEND_HEAD), component("frontend", F
 /** The THIRD tree: recorded exactly like a component, with its own name. */
 const PAIR = (overrides = {}) => component(PAIR_NAME, PAIR_HEAD, { branch: "main", gitRef: "main", ...overrides });
 
-/** The images a run built: one per component, stamped with exactly that component's identity. */
+/**
+ * The images a run built: one per component, stamped with exactly that component's identity — and
+ * NAMED after it too, because the tag is the identity as a docker tag.
+ *
+ * THE TAG IS DERIVED, NOT SPELLED FROM A LITERAL. This fixture used to render `:local` for every
+ * image; now that the stamp comparison reads the tag, `:local` is a state the tool correctly REFUSES,
+ * and a fixture that still produced it would be asserting a model the render can never produce. So
+ * the tag comes from the ONE function, applied to the same three parts of the same identity the
+ * labels carry — which is what the render itself does.
+ */
 function stampsFor(identities) {
   return identities.map((identity) => ({
     component: identity.name,
-    image: `testenv/${identity.name}:local`,
+    image: `testenv/${identity.name}:${tagOf({ head: identity.head, diff: identity.diffHash, untracked: identity.untrackedDigest })}`,
     id: `sha256:${identity.name}-image`,
     head: identity.head,
     diff: identity.diffHash,
@@ -854,6 +864,86 @@ test("S2: a missing label, or two distinct stamps for one component, are the sam
   assert.ok(ambiguous.err.includes("b".repeat(40)) && ambiguous.err.includes(BACKEND_HEAD));
 });
 
+test("S2: an image that carries ANOTHER identity's tag is refused (1) — the labels agree, the tag does not", (t) => {
+  const pair = scratchPair(t);
+  const identities = CLEAN();
+  const stamps = stampsFor(identities);
+  // THE IDENTITY'S OWN TAG, derived from the three fields the record carries.
+  const resolved = tagOf({ head: identities[1].head, diff: identities[1].diffHash, untracked: identities[1].untrackedDigest });
+  // THE IMAGE IS LABELLED WITH THE RIGHT BYTES (head and diff are the frontend's) AND NAMED BY A TAG
+  // THAT IS NOT THIS IDENTITY'S. This is the hole the tag closes: the labels alone said the image was
+  // ours, while its Name says it is a different tree's image — so a record citing the tag would cite
+  // an image nobody built from these bytes.
+  const foreign = tagOf({ head: "b".repeat(40), diff: identities[1].diffHash, untracked: identities[1].untrackedDigest });
+  assert.notEqual(foreign, resolved, "the two tags must differ, or the case proves nothing");
+  stamps[1] = { ...stamps[1], image: `testenv/frontend:${foreign}` };
+
+  const refused = call(["stamps"], io(pair, identities, { env: { CERTIFY_FEATURE: "two-agents" }, stamps: () => stamps }));
+  assert.equal(refused.code, 1, refused.err);
+  assert.match(refused.err, /cannot prove this image came from these bytes/);
+  assert.match(refused.err, /frontend/);
+  // BOTH TAGS, and the identity's own three fields, because a mismatch without two values is an
+  // assertion a reader cannot check.
+  assert.ok(refused.err.includes(`'${foreign}'`), `the sentence must name the tag the IMAGE carries:\n${refused.err}`);
+  assert.ok(refused.err.includes(`'${resolved}'`), `the sentence must name the tag the IDENTITY derives:\n${refused.err}`);
+  assert.ok(refused.err.includes(FRONTEND_HEAD), `the sentence must name the identity's head:\n${refused.err}`);
+  assert.ok(refused.err.includes(CLEAN_DIFF_HASH), `the sentence must name the identity's diffHash:\n${refused.err}`);
+  assert.ok(refused.err.includes(CLEAN_UNTRACKED_DIGEST), `the sentence must name the identity's untrackedDigest:\n${refused.err}`);
+  assert.match(refused.err, /not the bytes this phase resolved/);
+  assert.equal(evidenceExists(pair, "two-agents"), false, "a refusal writes nothing");
+});
+
+test("S2: an image whose LABELS disagree AND whose tag is FOREIGN is refused by the LABEL sentence alone — the order is the rule", (t) => {
+  const pair = scratchPair(t);
+  const identities = CLEAN();
+  const stamps = stampsFor(identities);
+  const ownTag = tagOf({ head: identities[1].head, diff: identities[1].diffHash, untracked: identities[1].untrackedDigest });
+  // BOTH FAULTS AT ONCE: the frontend's image carries a head and a diff that are NOT this phase's,
+  // AND a name that belongs to some other tree. `compareStamps` claims an ORDER — no label, then two
+  // distinct stamps, then a label mismatch, then a tag mismatch, each one `continue`ing — so the
+  // general tag finding can never preempt the more specific label one. Until this case existed only
+  // the tag-only failure was proven, which cannot show the order: it is the SECOND half, the case the
+  // rule must EXCLUDE, that proves it.
+  const foreign = tagOf({ head: "b".repeat(40), diff: "sha256:ffffffffffffffff", untracked: CLEAN_UNTRACKED_DIGEST });
+  assert.notEqual(foreign, ownTag, "the two tags must differ, or the case proves nothing");
+  stamps[1] = { ...stamps[1], head: "a".repeat(40), diff: "sha256:ffffffffffffffff", image: `testenv/frontend:${foreign}` };
+
+  const refused = call(["stamps"], io(pair, identities, { env: { CERTIFY_FEATURE: "two-agents" }, stamps: () => stamps }));
+  assert.equal(refused.code, 1, refused.err);
+  // EXACTLY ONE problem: two findings for one image would make the specific sentence compete with the
+  // general one for the reader's attention, which is the whole reason the order is declared.
+  const problems = refused.err.trim().split("\n").filter((line) => line !== "");
+  assert.equal(problems.length, 1, refused.err);
+  // THE LABEL VOCABULARY, and both of ITS values: the image is STAMPED with a head and a diff, and
+  // the sentence names the ones the image carries beside the ones the tree resolved.
+  assert.match(problems[0], /is stamped head/);
+  assert.ok(problems[0].includes("a".repeat(40)), problems[0]);
+  assert.ok(problems[0].includes("sha256:ffffffffffffffff"), problems[0]);
+  assert.ok(problems[0].includes(FRONTEND_HEAD), problems[0]);
+  assert.ok(problems[0].includes(CLEAN_DIFF_HASH), problems[0]);
+  // AND NOT THE TAG VOCABULARY from either side: not the phrase the tag sentence uses, not the tag the
+  // IMAGE carries, not the tag the IDENTITY derives, and not the tag sentence's closing clause.
+  assert.equal(problems[0].includes("carries the tag"), false, `the tag finding preempted the label finding:\n${problems[0]}`);
+  assert.equal(problems[0].includes(`'${foreign}'`), false, `the sentence names the tag the image carries:\n${problems[0]}`);
+  assert.equal(problems[0].includes(ownTag), false, `the sentence names the tag the identity derives:\n${problems[0]}`);
+  assert.equal(problems[0].includes("not the bytes this phase resolved"), false, problems[0]);
+  assert.equal(evidenceExists(pair, "two-agents"), false, "a refusal writes nothing");
+});
+
+test("S2 PRESERVE: an image whose tag AND labels both agree is ACCEPTED — the other half of that refusal", (t) => {
+  const pair = scratchPair(t);
+  const identities = CLEAN();
+  const stamps = stampsFor(identities);
+  // The rule is not "refuse every tag": the identity's own tag, on an image carrying the same labels,
+  // is the state the render produces and it must pass.
+  const tag = tagOf({ head: identities[0].head, diff: identities[0].diffHash, untracked: identities[0].untrackedDigest });
+  assert.ok(stamps[0].image.endsWith(`:${tag}`), stamps[0].image);
+  const accepted = call(["stamps"], io(pair, identities, { env: { CERTIFY_FEATURE: "two-agents" }, stamps: () => stamps }));
+  assert.equal(accepted.code, 0, accepted.err);
+  assert.match(accepted.out, /every declared component's image carries the stamp of the bytes this phase resolved/);
+  assert.equal(accepted.err, "", "an accepted phase says nothing on stderr");
+});
+
 test("S2: a component the manifest does not declare is ignored, not compared", (t) => {
   const pair = scratchPair(t);
   const identities = CLEAN();
@@ -1240,9 +1330,14 @@ test("composeRecord renders one record twice, and the page ends with the verdict
 // under a scratch pair's `evidence/`, read by the real reader.
 // ---------------------------------------------------------------------------------------
 
-const OWN_TAG_BACKEND = "d5173379e8be-1111111111111111";
-const OWN_TAG_FRONTEND = "eb5a430c5dcd-2222222222222222";
-const OWN_STALE_TAG = "0123456789ab-deadbeefdeadbeef";
+// THE RUN'S OWN TAGS ARE DERIVED FROM THE IDENTITY ITS LABELS CARRY, not spelled: a tag is the whole
+// identity (`<head12>-<diff16>-<untracked12>`), and the certificate phase now compares the tag as well
+// as the labels, so a fixture whose name and labels disagreed would be asserting an image this run
+// never builds.
+const OWN_TAG_BACKEND = tagOf({ head: BACKEND_HEAD, diff: CLEAN_DIFF_HASH, untracked: CLEAN_UNTRACKED_DIGEST });
+const OWN_TAG_FRONTEND = tagOf({ head: FRONTEND_HEAD, diff: CLEAN_DIFF_HASH, untracked: CLEAN_UNTRACKED_DIGEST });
+/** An OLD identity of this pair's own repository: an image no record names, which the prune may remove. */
+const OWN_STALE_TAG = "0123456789ab-deadbeefdeadbeef-cafebabecafe";
 
 /**
  * A RENDERED compose model in the shape the prune reads: every service that declares a `build` is this

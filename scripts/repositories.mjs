@@ -318,10 +318,21 @@ function isExcluded(pathname, excludePaths) {
  * would then invent two paths out of one. The exclusion pathspecs are git's own `:(exclude)`
  * magic, so an ignored directory is never even listed — `artifacts/`, `node_modules/` and
  * `workdir/` cannot enter an identity, which is what makes the identity about the CODE.
+ *
+ * `subpath` narrows the listing to ONE repository-relative directory: it is the leading pathspec,
+ * and the whole-tree spelling (`.` plus the exclusions) is what an empty `subpath` still asks for,
+ * so the untracked set a component has always answered does not move by one byte.
+ *
+ * @param {string} dir the checkout
+ * @param {string[]} excludePaths repository-relative directories to leave out
+ * @param {string} [subpath] one repository-relative directory to keep, `""` for the whole tree
+ * @returns {string[]} repository-relative paths, NUL-separated by git and never locale-sorted here
  */
-function untrackedPaths(dir, excludePaths) {
+function untrackedPaths(dir, excludePaths, subpath = "") {
   const args = ["-C", dir, "ls-files", "--others", "--exclude-standard", "-z"];
-  if (excludePaths.length > 0) args.push("--", ".", ...excludePaths.map((excluded) => `:(exclude)${excluded}`));
+  if (subpath !== "" || excludePaths.length > 0) {
+    args.push("--", subpath === "" ? "." : subpath, ...excludePaths.map((excluded) => `:(exclude)${excluded}`));
+  }
   const raw = execFileSync("git", args, {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
@@ -356,10 +367,11 @@ function untrackedPaths(dir, excludePaths) {
  * @param {string} name the component, for the refusal's sentence
  * @param {string} dir the checkout
  * @param {string[]} excludePaths repository-relative directories to leave out of the identity
+ * @param {string} [subpath] one repository-relative directory to keep, `""` for the whole tree
  * @returns {string} `sha256:<64 hex>`, or {@link CLEAN_UNTRACKED_DIGEST} for an empty set
  */
-function untrackedDigestOf(name, dir, excludePaths) {
-  const paths = untrackedPaths(dir, excludePaths).sort(byteOrder);
+function untrackedDigestOf(name, dir, excludePaths, subpath = "") {
+  const paths = untrackedPaths(dir, excludePaths, subpath).sort(byteOrder);
   if (paths.length === 0) return CLEAN_UNTRACKED_DIGEST;
 
   const unrepresentable = paths.find((one) => one.includes("\n") || one.includes("\r"));
@@ -389,6 +401,41 @@ function untrackedDigestOf(name, dir, excludePaths) {
   // every separator, so two different sets can never serialise to the same bytes.
   const pairs = paths.map((pathname, index) => [pathname, blobs[index]]);
   return `sha256:${createHash("sha256").update(JSON.stringify(pairs)).digest("hex")}`;
+}
+
+/**
+ * THE UNTRACKED DIGEST OF ONE SUBTREE of a checkout — the same primitive, narrowed by a pathspec.
+ *
+ * WHY A SUBTREE NEEDS IT, and why it is a separate export instead of an option on
+ * {@link treeIdentity}. One image this environment builds is produced from a SUBDIRECTORY of this
+ * repository (the pair's provider stub), so its stamp has to identify the stub's bytes and only
+ * those: a whole-tree untracked digest would move when an unrelated file became untracked anywhere
+ * in this repository, and the stub image would be re-tagged for code it does not contain — the same
+ * false move the tracked-diff pathspec already removes. `treeIdentity`'s own contract is NOT widened
+ * for it: that primitive answers about a repository, its returned fields are pinned by 48 cases, and
+ * an option that changed them for one caller would make one name mean two things. So the narrow
+ * question is asked under its own name, by the one implementation that already binds untracked
+ * CONTENT (git's own blob hashing) rather than a second one.
+ *
+ * `subpath === ""` is EXACTLY the whole-tree digest {@link treeIdentity} answers: same listing, same
+ * exclusions, same value for the same bytes. A non-empty `subpath` is a path relative to `dir`'s top
+ * level — the caller derives it, because only the caller knows which subtree it built from.
+ *
+ * Everything that makes the whole-tree digest honest applies unchanged: NUL-separated listing,
+ * `:(exclude)` magic, byte-order sort, the line-break refusal by name, `git hash-object` for the
+ * content, and {@link CLEAN_UNTRACKED_DIGEST} for an empty set.
+ *
+ * @param {string} name the component (or the image) the refusal is about
+ * @param {string} dir the checkout's top level — the repository that OWNS the subtree
+ * @param {{subpath?: string, excludePaths?: string[]}} [options] the subtree to keep (repository-
+ *   relative; `""` for the whole tree) and the directories to leave out
+ * @returns {string} `sha256:<64 hex>`, or {@link CLEAN_UNTRACKED_DIGEST} when nothing under the
+ *   subtree is untracked
+ * @throws when an untracked path under the subtree contains a line break or cannot be hashed; the
+ *   message names the component and the path
+ */
+export function untrackedDigestUnder(name, dir, { subpath = "", excludePaths = [] } = {}) {
+  return untrackedDigestOf(name, dir, Array.isArray(excludePaths) ? excludePaths : [], subpath);
 }
 
 /** Does HEAD satisfy the declared ref? A sha is a prefix match; anything else is a branch name. */

@@ -11,10 +11,13 @@
 # interpolated by the includes with NO fallback, so a compose invocation that bypasses
 # `scripts/compose.sh` cannot render — the same rule as the run profile and the repository mode.
 #
-# `STAMP_<COMPONENT>_TAG` is the component's TREE IDENTITY as a docker tag — `<head12>-<diff16>`,
-# derived from the same stamp by the same function (`scripts/image-tag.mjs`) — and the includes
-# spell it as the image's `image:` reference. Tag and labels are therefore ONE fact, and the mode is
-# a LABEL only: identical bytes reuse one image whatever built them.
+# `STAMP_<COMPONENT>_TAG` is the component's TREE IDENTITY as a docker tag — `<head12>-<diff16>-<untracked12>`,
+# one segment per part of the identity the labels carry: the head, the tracked-diff hash, and the digest
+# of the untracked paths AND their contents (an untracked edit moves no tracked diff, so without the
+# third segment two different dirty states shared one tag) — derived from the same stamp by the same
+# function (`scripts/image-tag.mjs`) — and the includes spell it as the image's `image:` reference. Tag
+# and labels are therefore ONE fact, and the mode is a LABEL only: identical bytes reuse one image
+# whatever built them.
 #
 # `STAMP_SERVICE_<SERVICE>_TAG` carries the SAME value under the name of each service the component
 # builds, and it is what `scripts/repositories.mjs`'s `verifyModel` compares a rendered image's tag

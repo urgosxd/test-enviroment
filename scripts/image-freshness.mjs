@@ -19,6 +19,11 @@
  * cannot disagree about which bytes they describe — one computation, two renderings, which is what
  * `:local` (one tag for every build, so every build overwrote the last) was not.
  *
+ * The tag is the WHOLE identity, including the CONTENT of the untracked paths: `<head12>-<diff16>-
+ * <untracked12>`. The tracked diff alone could not see an untracked file at all, so two different
+ * dirty states used to answer one tag and the second build replaced the first build's image (the
+ * pair's two-agent record measured it: `untracked: 1` and `untracked: 0` under one tag).
+ *
  * ## Why it is not a gate any more
  *
  * It used to compare those stamps with the images on the host and rebuild what was stale — a gate
@@ -53,7 +58,7 @@ import { fileURLToPath } from "node:url";
 import { serviceKeyOf, tagOf } from "./image-tag.mjs";
 import { resolvePairPath, withoutInheritedGitContext } from "./pack.mjs";
 import { pairView } from "./pair.mjs";
-import { gitText, resolve, trackedDiffHash } from "./repositories.mjs";
+import { gitText, resolve, trackedDiffHash, treeIdentity, untrackedDigestUnder } from "./repositories.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -158,10 +163,16 @@ function owningRepository(directory) {
 /**
  * The stamp of one component RIGHT NOW: what a build from the current tree would record.
  *
- * `kind: "repo"` reads the checkout exactly as the provenance block does (`HEAD` + the stable
- * tracked-diff hash of the whole tree), so the two agree by construction. `kind: "path"` reads
- * the subtree's object id inside `HEAD` plus the tracked diff LIMITED TO that subtree — both taken in
- * the repository that OWNS the subtree, with the pathspec relative to ITS top level.
+ * ONE COMPUTATION OF "WHAT GIT SAYS", never a second one. `kind: "repo"` DELEGATES to
+ * `scripts/repositories.mjs`'s `treeIdentity` and maps its fields, because that primitive is the one
+ * owner of the tree identity (`S11`) and the provenance block, the certificate and this stamp must
+ * describe the same tree the same way: a stamp that re-implemented "head + tracked diff" here would
+ * be a second answer to one question, and the tag and the record could then disagree about which
+ * bytes the image holds — the very defect the tag was introduced to remove. `kind: "path"` asks the
+ * same repository two NARROW questions instead, because the image is built from a SUBTREE: the
+ * subtree's object id inside `HEAD` (falling back to the owner's `HEAD` when the subtree is not
+ * committed yet) and the tracked diff and untracked digest limited to that subtree, all with the
+ * pathspec relative to the OWNER's top level.
  *
  * A tree whose stamp cannot be computed is `undeterminable`, with the git error's own first line
  * as the reason. A subtree whose OWNING REPOSITORY cannot be read is `refused`, with the subtree and
@@ -173,7 +184,14 @@ export function stampOf(definition, resolved) {
   const base = { component, mode: definition.mode ?? resolved.mode, root: relative(target.dir) };
 
   if (!existsSync(target.dir)) {
-    return { ...base, status: "undeterminable", reason: `${base.root} does not exist`, head: "unknown", diff: "unknown" };
+    return {
+      ...base,
+      status: "undeterminable",
+      reason: `${base.root} does not exist`,
+      head: "unknown",
+      diff: "unknown",
+      untrackedDigest: "unknown",
+    };
   }
   try {
     // THE WHOLE STAMP IS ONE SANITISED READ: every git child below asks about a DIRECTORY, so none of them
@@ -188,6 +206,7 @@ export function stampOf(definition, resolved) {
             reason: `${base.root}: the repository that OWNS this subtree cannot be read — ${owner.refusal}`,
             head: "unknown",
             diff: "unknown",
+            untrackedDigest: "unknown",
           };
         }
         // THE SUBTREE SPELLED IN ITS OWNER'S FRAME. `""` means the subtree IS that repository's root, where
@@ -206,7 +225,11 @@ export function stampOf(definition, resolved) {
           }
         }
         const diff = subpath === "" ? trackedDiffHash(owner.topLevel) : trackedDiffHash(owner.topLevel, [subpath]);
-        return { ...base, status: "ok", head, diff };
+        // THE UNTRACKED PART OF THE SAME SUBTREE, from the one primitive that binds its CONTENT. The COUNT
+        // is deliberately NOT in this stamp: it would cost a second listing of the same subtree, and no
+        // export reads it — the digest is the identity, and the tag keeps its first 12 hex characters.
+        const untrackedDigest = untrackedDigestUnder(component, owner.topLevel, { subpath });
+        return { ...base, status: "ok", head, diff, untrackedDigest };
       }
       if (!existsSync(path.join(target.dir, ".git"))) {
         return {
@@ -215,12 +238,21 @@ export function stampOf(definition, resolved) {
           reason: `${base.root} is not a git checkout, so its code cannot be identified`,
           head: "unknown",
           diff: "unknown",
+          untrackedDigest: "unknown",
         };
       }
-      return { ...base, status: "ok", head: gitText(target.dir, ["rev-parse", "HEAD"]), diff: trackedDiffHash(target.dir) };
+      const identity = treeIdentity(component, target.dir);
+      return {
+        ...base,
+        status: "ok",
+        head: identity.head,
+        diff: identity.diffHash,
+        untracked: identity.untracked,
+        untrackedDigest: identity.untrackedDigest,
+      };
     });
   } catch (error) {
-    return { ...base, status: "undeterminable", reason: firstLine(error), head: "unknown", diff: "unknown" };
+    return { ...base, status: "undeterminable", reason: firstLine(error), head: "unknown", diff: "unknown", untrackedDigest: "unknown" };
   }
 }
 
@@ -240,6 +272,10 @@ export function stampsOf(resolved) {
  * image's tag against. Both come from the ONE `tagOf(stamp)` result computed here, so no second
  * derivation exists: a swap of two components' tags in a compose file is then VISIBLE, because the
  * image would carry one service's variable value under another service's name.
+ *
+ * NOTHING IS EMITTED FOR THE UNTRACKED PART of the identity: it lives in the tag, and an image label
+ * for it would mean the pair's compose includes — which declare the labels — were in a change about
+ * the tag's grammar.
  *
  * `table` is the stamp table (`stampTable`), which is the ONE place that maps a component to its
  * services; without it only the component keys are emitted, and a caller that wants the per-service

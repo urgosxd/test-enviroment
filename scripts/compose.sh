@@ -73,8 +73,9 @@ eval "${pair_paths}"
 . "${COMPOSE_ROOT}/scripts/repos.sh" || exit 1
 
 # WHICH BUILD of that code is inside each image: every image this environment builds carries the
-# stamp of the tree it was built from (`scripts/image-freshness.mjs`), and that stamp's IDENTITY is
-# the image's TAG (`STAMP_<COMPONENT>_TAG`, `<head12>-<diff16>`), so an image's name says which bytes
+# stamp of the whole tree it was built from (`scripts/image-freshness.mjs`) — the tracked diff and
+# the untracked content alike — and that stamp's IDENTITY is the image's TAG
+# (`STAMP_<COMPONENT>_TAG`, `<head12>-<diff16>-<untracked12>`), so an image's name says which bytes
 # are inside it and two different builds cannot overwrite each other.
 #
 # NOTHING COMPARES THE STAMP WITH THE TREE BEFORE STARTING ANYTHING any more: that gate is gone

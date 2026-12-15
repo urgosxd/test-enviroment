@@ -162,7 +162,7 @@ import { fileURLToPath } from "node:url";
 
 import { profile } from "./run-profile.mjs";
 import { resolvePairRoot, withoutInheritedGitContext } from "./pack.mjs";
-import { tagOfImage } from "./image-tag.mjs";
+import { tagOf, tagOfImage } from "./image-tag.mjs";
 import { CLEAN_UNTRACKED_DIGEST, gitText, resolve, treeIdentity } from "./repositories.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -449,13 +449,22 @@ function hasUntrackedBytes(identity) {
 // ---------------------------------------------------------------------------------------
 
 /**
- * Compare every DECLARED component's image stamps with the identity this phase resolved.
+ * Compare every DECLARED component's image stamps AND its NAME with the identity this phase resolved.
  *
- * Three ways to fail, and they are the same refusal because they are the same claim: an image whose
- * label does not match, an image with no label at all, and two images of one component stamped
- * differently (nobody can say which one ran). Each sentence names the component and BOTH hashes —
- * the one the image carries and the one the tree answered — because "it does not match" without two
- * values is an assertion a reader cannot check.
+ * Four ways to fail, and they are the same refusal because they are the same claim: an image whose
+ * label does not match, an image with no label at all, two images of one component stamped
+ * differently (nobody can say which one ran), and an image whose TAG is not the tag this identity
+ * derives. Each sentence names the component and the values on BOTH sides — the ones the image
+ * carries and the ones the tree answered — because "it does not match" without two values is an
+ * assertion a reader cannot check.
+ *
+ * WHY THE TAG IS COMPARED AT ALL, and why it is the LAST finding. The record names an image by its
+ * TAG, and the tag is the whole identity (`<head12>-<diff16>-<untracked12>`): an image whose labels
+ * are ours but whose NAME is another tree's is one a citation would cite for bytes nobody built from
+ * these, so the labels alone were half a proof. The order is deliberate and it is not cosmetic: the
+ * label sentences are the MORE SPECIFIC ones (they say WHICH label disagrees), so a component whose
+ * labels already mismatch stops there and keeps the sentence it always printed. Two findings for one
+ * image would make the specific one compete with the general one for the reader's attention.
  *
  * A component the manifest does not declare is IGNORED, deliberately: the provider stub is the pair's
  * own code and not one of the two identities this record is about, so comparing it would be a refusal
@@ -499,6 +508,19 @@ export function compareStamps(identities, entries) {
       const images = mine.map((entry) => entry.image ?? "(unnamed image)").join(", ");
       problems.push(
         `certify: cannot prove this image came from these bytes — ${identity.name}'s image (${images}) is stamped head ${head} diff ${diff}, and this phase resolved ${expected}`,
+      );
+      continue;
+    }
+
+    // THE TAG (S1): the identity as a docker tag, derived by the ONE function, against the tag the
+    // image's own reference carries. It is the value a record will cite, so it has to name these bytes.
+    const identityTag = tagOf({ head: identity.head, diff: identity.diffHash, untracked: identity.untrackedDigest });
+    const carried = [...new Set(mine.map((entry) => tagOfImage(entry.image)))];
+    const carriedShown = carried.map((tag) => (tag === undefined ? "(no tag)" : `'${tag}'`)).join(" and ");
+    if (carried.length !== 1 || carried[0] !== identityTag) {
+      const images = mine.map((entry) => entry.image ?? "(unnamed image)").join(", ");
+      problems.push(
+        `certify: cannot prove this image came from these bytes — ${identity.name}'s image (${images}) carries the tag ${carriedShown} while this phase resolved head ${identity.head} diffHash ${identity.diffHash} untrackedDigest ${identity.untrackedDigest}, whose tag is '${identityTag}', so that image is not the bytes this phase resolved`,
       );
     }
   }
