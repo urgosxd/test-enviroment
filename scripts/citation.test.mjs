@@ -929,7 +929,7 @@ test("S5/S7: a malformed invocation is misuse (2) and prints no block at all", (
 });
 
 // ---------------------------------------------------------------------------------------
-// S7/S8 — the surface: the CLI's flags, its required value, and one sentence of five verbs
+// S7/S8 — the surface: the CLI's flags, its required value, and one sentence of six verbs
 // ---------------------------------------------------------------------------------------
 
 test("S7: the CLI parses citation's flags into the environment the recipe reads, and requires --certificate", () => {
