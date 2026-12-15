@@ -104,6 +104,30 @@ include:
     env_file: .env.test.backend
 `;
 
+/** The same root, with BOTH includes — the shape a two-component pair has. */
+const COMPOSE_FILE_TWO = `name: fixture
+
+include:
+  - path: compose/backend.include.yml
+    env_file: .env.test.backend
+  - path: compose/frontend.include.yml
+    env_file: .env.test.frontend
+`;
+
+/**
+ * A compose include the way a real one spells an image: the repository, and the component's STAMP TAG
+ * interpolated WITH NO FALLBACK.
+ *
+ * It matters that the fixture is spelled like this and not with a bare `image: fixture/backend`: the
+ * doctor reads the REPOSITORY out of exactly this line (S15), so a fixture whose include names no
+ * stamped image would be a pair this check cannot form an image identity for — and the case would then
+ * be proving the fallback rather than the measurement.
+ */
+function includeYaml(service, repository) {
+  const tag = `STAMP_${service.toUpperCase()}_TAG`;
+  return `services:\n  ${service}:\n    image: ${repository}:\${${tag}:?${tag} is derived - run compose through scripts/compose.sh}\n`;
+}
+
 const git = (args, cwd) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 
 /** `git init` + one commit: `pack.yaml` is verified against an INDEX, so a fixture without one proves nothing. */
@@ -143,7 +167,7 @@ function buildPair(t, { cases = true } = {}) {
 
   write(pairRoot, "pack.yaml", packYaml());
   write(pairRoot, "docker-compose.test.yml", COMPOSE_FILE);
-  write(pairRoot, "compose/backend.include.yml", "services:\n  backend:\n    image: fixture/backend\n");
+  write(pairRoot, "compose/backend.include.yml", includeYaml("backend", "fixture/backend"));
   write(pairRoot, ".env.test.backend", "DATABASE_URL=postgres://backend\n");
   write(pairRoot, ".env.test.frontend", "DATABASE_URL=postgres://frontend\n");
   write(pairRoot, "stubs/provider/cassette.json", "{}\n");
@@ -161,12 +185,21 @@ function buildPair(t, { cases = true } = {}) {
  * `calls` is kept because two of the claims this file makes are about the CHILD environment — the render
  * runs with the render-only mode ALWAYS — and about what was never spawned.
  */
-function fakeRuntime({ docker = { status: 0, stdout: "27.4.1\n", stderr: "" }, compose = { status: 0, stdout: "", stderr: "" }, components = {} } = {}) {
+function fakeRuntime({
+  docker = { status: 0, stdout: "27.4.1\n", stderr: "" },
+  compose = { status: 0, stdout: "", stderr: "" },
+  components = {},
+  // THE IMAGE DOOR's own interface, answered per reference: `id <image>` exits 0 for an image that is
+  // here and 2 for one that is not (the door refuses a name no image carries, it does not exit 1).
+  // The default is PRESENT, so a case that says nothing about images is a pair whose images are built.
+  images = () => ({ status: 0, stdout: `sha256:${"f".repeat(64)}\n`, stderr: "" }),
+} = {}) {
   const calls = [];
   const run = (command, args = [], options = {}) => {
     calls.push({ command, args, options });
     if (command === "docker" && args[0] === "info") return docker;
     if (command.endsWith("compose.sh")) return compose;
+    if (command.endsWith("image-door.sh")) return images(args[1], args[0]);
     if (command === "git") {
       const plan = components[args[1]] ?? {};
       const verb = args[2];
@@ -184,13 +217,17 @@ function planFor(pair, overrides = {}) {
   return fakeRuntime({ components: { [pair.backend]: { head: pair.backendSha, ...overrides } } });
 }
 
-function diagnose(pair, { argv = [], run, env = {} } = {}) {
+function diagnose(pair, { argv = [], run, env = {}, stamp } = {}) {
   const out = [];
   const err = [];
   const code = main(argv, {
     root: pair.pairRoot,
     env: { PATH: process.env.PATH ?? "", ...env },
     run: run ?? planFor(pair),
+    // THE TREE IDENTITY IS A SEAM, like every other reader here: a case that pins a TAG must not depend
+    // on the sha a fixture repository happened to get, and the derivation itself is
+    // `scripts/image-freshness.mjs`'s own, proven in its own suite.
+    ...(stamp === undefined ? {} : { stamp }),
     out: { write: (chunk) => out.push(chunk) },
     err: { write: (chunk) => err.push(chunk) },
   });
@@ -506,4 +543,181 @@ test("S2: nothing is written when the descriptor cannot be selected at all — N
   assert.match(result.out, /^NOT MEASURED\s+descriptor — /m);
   assert.match(result.out, /no-such-pair/, "the selector that failed is named");
   assert.equal(fingerprint(pair.pairRoot).join("\n"), before.join("\n"));
+});
+
+// ---------------------------------------------------------------------------------------
+// S15 — the SECOND component fact: the image tag those bytes would produce, and whether it is built
+//
+// The tag is `<head12>-<diff16>` (`scripts/image-tag.mjs`), and the REPOSITORY it hangs off is read out
+// of the pair's own compose include, because that is the only place the repository names are spelled.
+// An image that is not there is "not built yet" — never inapt — so this group can only answer PASS,
+// NOTE or NOT MEASURED and can never move the verdict to NOT APT.
+// ---------------------------------------------------------------------------------------
+
+/** One tree's stamp, exactly as `scripts/image-freshness.mjs`'s `stampOf` returns a readable one. */
+function treeStamp(headChar, diffChar) {
+  return { status: "ok", head: headChar.repeat(40), diff: `sha256:${diffChar.repeat(64)}`, mode: "working-tree", root: "the fixture" };
+}
+
+/** The tag those two characters produce: `<head12>-<diff16>`, the grammar spelled once more here. */
+function tagFrom(headChar, diffChar) {
+  return `${headChar.repeat(12)}-${diffChar.repeat(16)}`;
+}
+
+/** Several components in one manifest, each at its own real commit. */
+function componentsManifest(entries) {
+  const body = entries.map(([name, directory, ref]) => `  ${name}:\n    path: ${directory}\n    ref: ${ref}\n`).join("");
+  return `version: 1\ncomponents:\n${body}`;
+}
+
+/**
+ * The ONE CHECK LINE this adds for a component, found by the tag it must spell out.
+ *
+ * Anchored on the check-line shape and not on the tag alone: the verdict block at the foot of the report
+ * REPEATS the detail of every check that did not pass, on purpose, so a bare `includes(tag)` would find
+ * the same sentence twice and prove nothing about how many CHECKS there were.
+ */
+function imageLine(result, tag) {
+  const found = result.lines.filter((line) => /^(?:PASS|FAIL|NOTE|NOT MEASURED)\s+image — /.test(line) && line.includes(tag));
+  assert.equal(found.length, 1, `exactly one check line names the tag ${tag}: ${result.out}`);
+  return found[0];
+}
+
+test("S15(i): an image that EXISTS is a PASS naming the tag as repository:head12-diff16 — and this check can never say NOT APT", (t) => {
+  const pair = buildPair(t);
+  const tag = tagFrom("a", "c");
+  const result = diagnose(pair, { stamp: () => treeStamp("a", "c") });
+
+  assert.equal(result.code, 0, result.out + result.err);
+  assert.equal(result.last, "APT — every check passed.");
+  // THE IDENTITY IS SPELLED IN FULL: the repository the pair's include declares, a colon, and the tag
+  // this component's OWN bytes produce. A bare tag would leave the reader to guess which image it names.
+  const line = imageLine(result, tag);
+  assert.match(line, /^PASS\s+image — /, `an image that is here is a PASS: ${line}`);
+  assert.ok(line.includes(`fixture/backend:${tag}`), `the image identity is named as repository:tag: ${line}`);
+  assert.ok(line.includes("backend"), `and the component it belongs to: ${line}`);
+  // THE ONE THING THIS CHECK MAY NEVER DO, asserted as an ABSENCE: an unbuilt image is not inapt, so
+  // this group has no way to reach the NOT APT verdict whatever it finds.
+  assert.doesNotMatch(result.out, /NOT APT/, `no image fact can make a pair inapt: ${result.out}`);
+  assert.doesNotMatch(result.out, /^FAIL\b/m, `and it can never be a FAIL: ${result.out}`);
+});
+
+test("S15(ii): an image that is ABSENT is a NOTE that spells the tag and says NOT BUILT YET — the verdict stays APT", (t) => {
+  const pair = buildPair(t);
+  const tag = tagFrom("a", "c");
+  const reference = `fixture/backend:${tag}`;
+  const run = fakeRuntime({
+    components: { [pair.backend]: { head: pair.backendSha } },
+    // The door's OWN answer for a name no image carries: the reference is refused, exit 2.
+    images: () => ({
+      status: 2,
+      stdout: "",
+      stderr: `scripts/image-door.sh: '${reference}' is not an image — no image, container, volume or network carries that name here, and this door acts on IMAGES only\n`,
+    }),
+  });
+  const result = diagnose(pair, { run, stamp: () => treeStamp("a", "c") });
+
+  // THE VERDICT IS UNTOUCHED: every declaration resolved, so the pair is apt; only its image is unbuilt.
+  assert.equal(result.code, 0, result.out + result.err);
+  assert.equal(result.last, "APT — every check passed.", `an unbuilt image is not inapt: ${result.out}`);
+  const notes = result.lines.filter((line) => line.startsWith("NOTE"));
+  assert.equal(notes.length, 1, `one NOTE, for the one component: ${result.out}`);
+  const [note] = notes;
+  assert.match(note, /^NOTE\s+image — /);
+  assert.ok(note.includes(reference), `the NOTE spells the tag out in full: ${note}`);
+  assert.match(note, /NOT BUILT YET/, `and says the state in words a human cannot misread: ${note}`);
+  assert.match(note, /not inapt/i, `and that the state is not a defect of the pair: ${note}`);
+  // NO FAIL ANYWHERE: the absence of an image is a fact, not a broken declaration.
+  assert.doesNotMatch(result.out, /^FAIL\b/m, `an absent image is never a FAIL: ${result.out}`);
+  assert.doesNotMatch(result.out, /NOT APT/);
+});
+
+test("S15(iii): when the docker probe could not be measured, the image line inherits that reason and asks the door NOTHING", (t) => {
+  const pair = buildPair(t);
+  const tag = tagFrom("a", "c");
+  const run = fakeRuntime({
+    components: { [pair.backend]: { head: pair.backendSha } },
+    docker: { status: null, stdout: "", stderr: "", error: new Error("spawnSync docker ENOENT") },
+  });
+  const result = diagnose(pair, { run, stamp: () => treeStamp("a", "c") });
+
+  assert.equal(result.code, 1, result.out + result.err);
+  assert.doesNotMatch(result.out, /NOT APT/, "nothing failed: one check could not be looked at");
+  const line = imageLine(result, tag);
+  assert.match(line, /^NOT MEASURED\s+image — /, `the image line cannot be measured without the daemon: ${line}`);
+  assert.match(line, /ENOENT/, `and it quotes the SAME reason the probe gave, rather than inventing one: ${line}`);
+  assert.match(line, /NOT measured/, `and states that whether an image carries the tag was not looked at: ${line}`);
+
+  // THE SPAWN IS THE POINT: an unmeasured daemon must not be asked anything about an image. The only
+  // docker call in the whole run is the version probe, and the image door was never reached.
+  const doorCalls = run.calls.filter((call) => call.command.endsWith("image-door.sh"));
+  assert.deepEqual(doorCalls, [], `no image inspect was attempted: ${JSON.stringify(doorCalls.map((call) => call.args))}`);
+  const dockerCalls = run.calls.filter((call) => call.command === "docker");
+  assert.equal(dockerCalls.length, 1, `the probe is the ONE docker call: ${JSON.stringify(dockerCalls.map((call) => call.args))}`);
+  assert.deepEqual(dockerCalls[0].args, ["info", "--format", "{{.ServerVersion}}"]);
+});
+
+test("S15(iv): the tag is each component's OWN tree identity — two components render two different tags", (t) => {
+  const pair = buildPair(t);
+  const frontend = path.join(pair.base, "components", "frontend");
+  mkdirSync(frontend, { recursive: true });
+  writeFileSync(path.join(frontend, "README.md"), "the frontend of the fixture\n");
+  const frontendSha = commitAll(frontend, "the frontend");
+  // A SECOND component, with its own commit and its own include: the tag is derived per component and
+  // never shared, so a pair whose two trees differ must render two tags that differ.
+  write(pair.pairRoot, "compose/frontend.include.yml", includeYaml("frontend", "fixture/agentdoc-web"));
+  write(pair.pairRoot, "docker-compose.test.yml", COMPOSE_FILE_TWO);
+  write(pair.pairRoot, "repositories/manifest.yaml", componentsManifest([["backend", pair.backend, pair.backendSha], ["frontend", frontend, frontendSha]]));
+
+  const run = fakeRuntime({ components: { [pair.backend]: { head: pair.backendSha }, [frontend]: { head: frontendSha } } });
+  const stamps = { backend: treeStamp("a", "c"), frontend: treeStamp("d", "e") };
+  const result = diagnose(pair, { run, stamp: (definition) => stamps[definition.component] });
+
+  const backendTag = tagFrom("a", "c");
+  const frontendTag = tagFrom("d", "e");
+  assert.notEqual(backendTag, frontendTag, "the fixture is real: two different trees produce two different tags");
+  assert.equal(result.code, 0, result.out + result.err);
+
+  const backendLine = imageLine(result, backendTag);
+  const frontendLine = imageLine(result, frontendTag);
+  assert.match(backendLine, /^PASS\s+image — /);
+  assert.match(frontendLine, /^PASS\s+image — /);
+  assert.ok(backendLine.includes(`fixture/backend:${backendTag}`), `backend names its own image: ${backendLine}`);
+  assert.ok(frontendLine.includes(`fixture/agentdoc-web:${frontendTag}`), `frontend names its own image: ${frontendLine}`);
+  // NEITHER LINE BORROWS THE OTHER'S TAG: one shared tag would be the defect this case exists for.
+  assert.equal(backendLine.includes(frontendTag), false, `the backend line does not carry the frontend's tag: ${backendLine}`);
+  assert.equal(frontendLine.includes(backendTag), false, `the frontend line does not carry the backend's tag: ${frontendLine}`);
+  assert.equal(result.lines.filter((line) => /^(?:PASS|NOTE)\s+image — /.test(line)).length, 2, `one image line per component: ${result.out}`);
+});
+
+test("S15(v): --json carries the tag, the repositories and the existence fact on the SAME check entry", (t) => {
+  const pair = buildPair(t);
+  const tag = tagFrom("a", "c");
+  const result = diagnose(pair, { argv: ["--json"], stamp: () => treeStamp("a", "c") });
+
+  assert.equal(result.code, 0, result.err);
+  const document = JSON.parse(result.stdout);
+  assert.equal(document.verdict, "APT");
+  // ADDED FIELDS, NOT A RESHAPED ENTRY: the five keys every check already carried are still strings,
+  // and the three new facts live on the entry the tag belongs to.
+  const entries = document.checks.filter((check) => check.id === "image");
+  assert.equal(entries.length, 1, `one image entry per component: ${JSON.stringify(document.checks.map((check) => check.id))}`);
+  const [entry] = entries;
+  assert.equal(entry.subject, "backend", "the entry belongs to the component it describes");
+  assert.equal(entry.verdict, "PASS");
+  assert.equal(entry.tag, tag, "the JSON carries the derived tag");
+  assert.deepEqual(entry.repositories, ["fixture/backend"], "and the repositories the pair's include names for it");
+  assert.equal(entry.exists, true, "and the existence fact, as a BOOLEAN a machine can branch on");
+  for (const key of ["group", "id", "verdict", "subject", "detail"]) {
+    assert.equal(typeof entry[key], "string", `every check still carries '${key}': ${JSON.stringify(entry)}`);
+  }
+
+  // AND THE ABSENT FACT SURVIVES THE OTHER RENDERING TOO: false, not a missing key and not a string.
+  const absent = fakeRuntime({ components: { [pair.backend]: { head: pair.backendSha } }, images: () => ({ status: 2, stdout: "", stderr: "not an image\n" }) });
+  const absentJson = JSON.parse(diagnose(pair, { argv: ["--json"], run: absent, stamp: () => treeStamp("a", "c") }).stdout);
+  const absentEntry = absentJson.checks.find((check) => check.id === "image");
+  assert.equal(absentEntry.verdict, "NOTE");
+  assert.equal(absentEntry.tag, tag);
+  assert.equal(absentEntry.exists, false, "an image that is not here is `false`, which is a measurement and not an absence of one");
+  assert.equal(absentJson.verdict, "APT", "and the verdict is still APT: not-built is not inapt");
 });

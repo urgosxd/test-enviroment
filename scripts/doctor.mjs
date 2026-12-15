@@ -46,7 +46,13 @@
  * COMPONENTS — the manifest, read by `scripts/pair.mjs`'s own reader; then four facts per component:
  * the clone exists, the declared ref EXISTS in it, the checkout is AT that ref, and whether the tree is
  * dirty. A detached HEAD is NORMAL here and is never a failure: a pinned component is legitimately
- * detached.
+ * detached. And then a FIFTH, distinct line (S15): the image tag this component's bytes would produce
+ * — `<head12>-<diff16>`, DERIVED through `scripts/image-freshness.mjs`'s `stampOf` and
+ * `scripts/image-tag.mjs`'s `tagOf`, never read from the environment — and whether an image carries
+ * it. Present is a PASS naming the image identity; ABSENT is a NOTE saying NOT BUILT YET, because an
+ * unbuilt image is not an inapt pair; and a tag nobody could derive, a daemon nobody could reach or a
+ * compose include that names no repository are NOT MEASURED, with the reason. That line is PASS, NOTE
+ * or NOT MEASURED and has no way to reach NOT APT.
  *
  * CASE — the pair's case directory holds at least one case file (the names are printed), and each case
  * reaches the lane through `TESTENV_LANE`, which is the contract the pair's own `AGENTS.md` states. A
@@ -78,6 +84,13 @@ import { fileURLToPath } from "node:url";
 // makes one file a case rather than a document are DECLARED there, and a second spelling here would be
 // a second answer to "which files does this pair run".
 import { CASE_SUFFIX, PAIR_SCENARIOS_DIRECTORY } from "../scenarios/lib/lane.mjs";
+// THE TREE IDENTITY OF AN IMAGE IS DERIVED, and both halves come from the modules that already own
+// them: `stampOf` computes a component's current stamp (`scripts/image-freshness.mjs` derives the
+// values the compose render exports as `STAMP_<COMPONENT>_TAG`), and `tagOf` turns that stamp into the
+// `<head12>-<diff16>` grammar (`scripts/image-tag.mjs`). A second derivation here would be a second
+// answer to "which bytes is this image", and the tag and the render could disagree.
+import { stampOf } from "./image-freshness.mjs";
+import { serviceKeyOf, tagOf, UNIDENTIFIED_TREE_TAG } from "./image-tag.mjs";
 import { load as loadPack } from "./pack.mjs";
 import { parseManifest } from "./pair.mjs";
 import { parseYamlLite } from "./yaml-lite.mjs";
@@ -159,7 +172,49 @@ function readers(io) {
         accessSync(target, info.isDirectory() ? constants.R_OK | constants.X_OK : constants.R_OK);
       }),
     readdir: io.readdir ?? ((directory) => readdirSync(directory, { withFileTypes: true })),
+    // THE TREE IDENTITY is a seam like every reader above: the tests pin a tag without depending on the
+    // sha a fixture repository happened to get, and the derivation itself is `image-freshness.mjs`'s.
+    stamp: io.stamp ?? ((definition, resolved) => stampOf(definition, resolved)),
   };
+}
+
+/**
+ * THE REPOSITORIES a component's image tag hangs off, read out of the pair's own compose includes.
+ *
+ * The pair's `image:` lines are the ONLY place the repository names are spelled, so they are read and
+ * never guessed: a line is a candidate only when it is `image:` whose value is
+ * `repository:${STAMP_<COMPONENT>_TAG…}` with NO fallback (the shape the includes use, which is what
+ * makes the tag the image's NAME rather than a suggestion). The variable prefix is derived from the
+ * component by the ONE rule `scripts/image-tag.mjs` declares, so the spelling of a hyphenated component
+ * cannot drift between the render and this reader.
+ *
+ * A component with no such line answers an EMPTY list, and the caller reports the bare tag and says the
+ * repositories were not named rather than inventing one.
+ *
+ * @param {string} component the manifest's component name
+ * @param {string[]} files the include files the declarations group already resolved, absolute
+ * @param {(file: string) => string} readFile the injected reader
+ * @returns {string[]} the repository names, in the order the includes spell them, without repetition
+ */
+function repositoriesFor(component, files, readFile) {
+  const wanted = `STAMP_${serviceKeyOf(component)}_TAG`;
+  const found = [];
+  for (const file of files) {
+    let text;
+    try {
+      text = readFile(file);
+    } catch {
+      // An include nobody could read was already reported by the declarations group. This reader does
+      // not turn it into a second failure, and it does not invent a repository for it either.
+      continue;
+    }
+    for (const line of String(text).split("\n")) {
+      const match = /^\s*image:\s*["']?([A-Za-z0-9][A-Za-z0-9._/-]*):\$\{([A-Za-z0-9_]+)(?::[?-][^}]*)?\}/.exec(line);
+      if (match === null || match[2] !== wanted) continue;
+      if (!found.includes(match[1])) found.push(match[1]);
+    }
+  }
+  return found;
 }
 
 // ---------------------------------------------------------------------------------------
@@ -187,13 +242,16 @@ export function diagnose(input, io, lines = []) {
   const headings = new Map(GROUPS.map((group) => [group.id, group.heading]));
   const checks = [];
   let currentGroup = null;
-  const add = (group, id, verdict, subject, detail) => {
+  const add = (group, id, verdict, subject, detail, extra) => {
     if (group !== currentGroup) {
       if (lines.length > 0) lines.push("");
       lines.push(headings.get(group) ?? group.toUpperCase());
       currentGroup = group;
     }
-    checks.push({ group, id, verdict, subject, detail });
+    // A CHECK MAY CARRY FACTS BESIDE ITS SENTENCE (S15): the image tag, the repositories it was read
+    // from and whether an image carries it are ADDED to the five keys every check has and never replace
+    // them, so `--json` stays a projection of the same computation instead of a second reading.
+    checks.push(extra === undefined ? { group, id, verdict, subject, detail } : { group, id, verdict, subject, detail, ...extra });
     lines.push(`${verdict.padEnd(NOT_MEASURED.length)} ${id} — ${detail}`);
   };
 
@@ -287,6 +345,11 @@ export function diagnose(input, io, lines = []) {
   // compose does with an included file — the pair's own AGENTS.md says so, and resolving them against
   // this checkout would look for the pair's files inside the core.
   const entries = pack === null ? [] : pack.classes.flatMap((klass) => klass.entries);
+  // The include files the declarations group RESOLVED, kept because the components group reads the
+  // `image:` lines out of them (S15): a repository name is spelled in the pair's compose include and
+  // nowhere else, so the file already proven readable is the file that is read — and one that could not
+  // be resolved is not handed over as an empty one.
+  const includePathFiles = [];
   const composeEntry = entries.find((entry) => entry.role === "compose-file");
   if (composeEntry === undefined) {
     add(
@@ -379,6 +442,8 @@ export function diagnose(input, io, lines = []) {
                 continue;
               }
               resolved.push(`${kind} ${value}${info?.isDirectory?.() ? "/" : ""}`);
+              // ONLY an include's `path:` is a file that can carry an `image:` line; an `env_file` does not.
+              if (kind === "path") includePathFiles.push(absolute);
             }
           }
           if (everyOneResolved && resolved.length > 0) {
@@ -386,6 +451,32 @@ export function diagnose(input, io, lines = []) {
           }
         }
       }
+    }
+  }
+
+  // ---------------------------------------------------------------------------------
+  // THE ONE DOCKER PROBE — asked HERE, reported under RUNTIME
+  //
+  // The COMPONENTS group needs to know whether the daemon can answer BEFORE it may ask it about an
+  // image (S15), and asking twice would be two probes for one question. So it is asked once, here, and
+  // its line is printed where a reader expects it: under RUNTIME, below.
+  // ---------------------------------------------------------------------------------
+  let dockerWhy = null;
+  let dockerVerdict = PASS;
+  let dockerDetail = "";
+  {
+    const probe = io.run("docker", [...DOCKER_PROBE], {});
+    if (probe?.error) {
+      dockerWhy = firstLine(probe.error.message);
+      dockerVerdict = NOT_MEASURED;
+      dockerDetail = `the docker CLI could not be run, so the daemon was NOT probed: ${dockerWhy}`;
+    } else if ((probe?.status ?? 1) !== 0) {
+      dockerWhy = firstLine(probe?.stderr) || `docker info exited ${probe?.status}`;
+      dockerVerdict = NOT_MEASURED;
+      dockerDetail = `docker info --format '{{.ServerVersion}}' answered ${probe?.status}, so the daemon is NOT reachable: ${dockerWhy}`;
+    } else {
+      const version = String(probe?.stdout ?? "").trim();
+      dockerDetail = `docker info --format '{{.ServerVersion}}' answered ${version === "" ? "no version at all" : version} — the ONE docker call that is not a compose call, and it starts nothing`;
     }
   }
 
@@ -434,6 +525,83 @@ export function diagnose(input, io, lines = []) {
     const names = Object.keys(manifest.components).sort();
     add("components", "manifest", PASS, manifestRelative, `the declared manifest ${manifestRelative} declares ${names.length} component(s): ${names.join(", ")}`);
 
+    /**
+     * S15 — THE SECOND COMPONENT FACT: the image tag this component's bytes would produce, and whether
+     * an image carries it.
+     *
+     * The tag is DERIVED, never read. `scripts/image-freshness.mjs`'s `stampOf` computes the tree
+     * identity and `scripts/image-tag.mjs`'s `tagOf` turns it into `<head12>-<diff16>` — the same one
+     * computation the compose render exports as `STAMP_<COMPONENT>_TAG`. Reading that variable from the
+     * environment instead would be reading the Makefile's exports, which S13 forbids for the same reason
+     * it forbids `PAIR_*`: an unset variable would print a confident wrong answer about a pair nobody
+     * looked at.
+     *
+     * The REPOSITORY comes from the pair's own compose include, because that is the only place the
+     * repository names are spelled; when none can be read, the bare tag is reported and the repositories
+     * are named as NOT NAMED — never guessed.
+     *
+     * An image that is not here is NOT BUILT YET, which is not inapt. So this line is PASS, NOTE or
+     * NOT MEASURED, and there is no branch in it that can reach NOT APT: a pair whose images are unbuilt
+     * is a pair nothing has built yet, not a pair that is wrongly declared.
+     */
+    const imageLine = (name, directory) => {
+      let stamp;
+      try {
+        stamp = io.stamp({ component: name, mode: "working-tree", tree: () => ({ dir: directory, kind: "repo" }) }, { mode: "working-tree" });
+      } catch (error) {
+        add("components", "image", NOT_MEASURED, name, `component "${name}": the tree identity this image tag would be derived from could not be computed (${firstLine(error)}), so whether an image carries it was NOT measured`, { tag: null, repositories: [], exists: null });
+        return;
+      }
+      if (stamp?.status !== "ok") {
+        add("components", "image", NOT_MEASURED, name, `component "${name}": the image tag could not be derived — ${stamp?.reason ?? "the stamp reported no reason"} — so whether an image carries the tag this tree would produce was NOT measured`, { tag: null, repositories: [], exists: null });
+        return;
+      }
+      const tag = tagOf(stamp);
+      if (tag === UNIDENTIFIED_TREE_TAG) {
+        add("components", "image", NOT_MEASURED, name, `component "${name}": tree identity ${stamp.head}/${stamp.diff} is not a usable tag (it answers ${UNIDENTIFIED_TREE_TAG}), so no image name could be formed and whether one exists was NOT measured`, { tag: null, repositories: [], exists: null });
+        return;
+      }
+      const repositories = repositoriesFor(name, includePathFiles, io.readFile);
+      if (dockerWhy !== null) {
+        // INHERITED, NOT INVENTED: the daemon already failed to answer, so this check does not spawn.
+        add("components", "image", NOT_MEASURED, name, `component "${name}": the image tag ${tag} could not be looked for — the docker probe that gates it could not be measured (${dockerWhy}), so whether an image carries it was NOT measured`, { tag, repositories, exists: null });
+        return;
+      }
+      if (repositories.length === 0) {
+        add("components", "image", NOT_MEASURED, name, `component "${name}": the image tag ${tag} was derived, but the pair's compose include names NO repository for it, so the image identity could not be formed and whether an image carries that tag was NOT measured — the repositories were NOT NAMED, and none was guessed`, { tag, repositories: [], exists: null });
+        return;
+      }
+      const door = path.join(root, "scripts", "image-door.sh");
+      const present = [];
+      const absent = [];
+      const unaskable = [];
+      for (const repository of repositories) {
+        const reference = `${repository}:${tag}`;
+        // THE ONE IMAGE DOOR, one reference at a time: `id` exits 0 for an image that is here and
+        // refuses a name no image carries. A boolean made of `docker image inspect` here would be a
+        // second way to look at an image, which is the defect the door exists to remove.
+        const answer = io.run(door, ["id", reference], {});
+        if (answer?.error) {
+          unaskable.push(`${reference} (${firstLine(answer.error.message)})`);
+          continue;
+        }
+        const status = answer?.status ?? 1;
+        if (status === 0) present.push(reference);
+        else if (status === 2) absent.push(reference);
+        else unaskable.push(`${reference} (${firstLine(answer?.stderr) || `the door answered ${status}`})`);
+      }
+      if (unaskable.length > 0) {
+        add("components", "image", NOT_MEASURED, name, `component "${name}": the image tag ${tag} could not be looked for through ${door} for ${unaskable.join(", ")}, so whether an image carries it was NOT measured`, { tag, repositories, exists: null });
+        return;
+      }
+      if (absent.length === 0) {
+        add("components", "image", PASS, name, `component "${name}": this tree's image tag ${tag} is CARRIED by ${present.join(", ")} — asked one reference at a time through ${door}, so the image those bytes produce is already built`, { tag, repositories, exists: true });
+        return;
+      }
+      const built = present.length === 0 ? "" : ` (built: ${present.join(", ")})`;
+      add("components", "image", NOTE, name, `component "${name}": the image tag ${tag} is NOT BUILT YET — no image carries ${absent.join(", ")} on this host${built}, asked one reference at a time through ${door}, and an unbuilt image is NOT INAPT: nothing about this pair's declaration is missing, the bytes have simply not been built yet`, { tag, repositories, exists: false });
+    };
+
     for (const name of names) {
       const component = manifest.components[name];
       const relativeDirectory = String(component.path);
@@ -453,7 +621,10 @@ export function diagnose(input, io, lines = []) {
         add("components", "clone", FAIL, name, `component "${name}" declares ${relativeDirectory}, which is not a directory`);
         cloneInfo = null;
       }
-      if (cloneInfo === null) continue;
+      if (cloneInfo === null) {
+        imageLine(name, relativeDirectory);
+        continue;
+      }
 
       const git = (...args) => io.run("git", ["-C", relativeDirectory, ...args], {});
 
@@ -518,6 +689,10 @@ export function diagnose(input, io, lines = []) {
           );
         }
       }
+
+      // (e) THE IMAGE THOSE BYTES WOULD PRODUCE (S15), LAST because it is the weakest of the facts: it
+      // can report an UNBUILT image and a reason nobody could look, and it can never make the pair inapt.
+      imageLine(name, relativeDirectory);
     }
   }
 
@@ -592,20 +767,9 @@ export function diagnose(input, io, lines = []) {
   }
 
   // ---------------------------------------------------------------------------------
-  // RUNTIME — only if it can be measured
+  // RUNTIME — only if it can be measured (the probe itself was asked above, before COMPONENTS)
   // ---------------------------------------------------------------------------------
-  let dockerWhy = null;
-  const probe = io.run("docker", [...DOCKER_PROBE], {});
-  if (probe?.error) {
-    dockerWhy = firstLine(probe.error.message);
-    add("runtime", "docker", NOT_MEASURED, "docker", `the docker CLI could not be run, so the daemon was NOT probed: ${dockerWhy}`);
-  } else if ((probe?.status ?? 1) !== 0) {
-    dockerWhy = firstLine(probe?.stderr) || `docker info exited ${probe?.status}`;
-    add("runtime", "docker", NOT_MEASURED, "docker", `docker info --format '{{.ServerVersion}}' answered ${probe?.status}, so the daemon is NOT reachable: ${dockerWhy}`);
-  } else {
-    const version = String(probe?.stdout ?? "").trim();
-    add("runtime", "docker", PASS, "docker", `docker info --format '{{.ServerVersion}}' answered ${version === "" ? "no version at all" : version} — the ONE docker call that is not a compose call, and it starts nothing`);
-  }
+  add("runtime", "docker", dockerVerdict, "docker", dockerDetail);
 
   if (dockerWhy !== null) {
     add("runtime", "render", NOT_MEASURED, "render", `the resolved model was not rendered: the docker probe that gates it could not be measured (${dockerWhy})`);
