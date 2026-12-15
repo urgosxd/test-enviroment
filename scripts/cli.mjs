@@ -50,6 +50,11 @@ import { profile } from "./run-profile.mjs";
 // (`scripts/certify.mjs`), and this CLI borrows it rather than keeping a second copy: two patterns
 // for one name are two answers to one question, and they drift on the day one of them is widened.
 import { FEATURE_PATTERN } from "./certify.mjs";
+// THE LANE'S OWN VERDICT, read back from the record it wrote. `scenario`'s exit code is not make's
+// any more, and the record's path and schema are decided in ONE place — `scenarios/lib/lane.mjs`
+// writes it, `scripts/scenario-status.mjs` reads it with that module's own resolver, so the reader
+// cannot answer about a directory the writer never used.
+import { readScenarioStatus, scenarioStatusDirectory } from "./scenario-status.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -111,12 +116,21 @@ export const COMMANDS = Object.freeze([
     name: "scenario",
     target: "scenario",
     flags: ["run-id", "scenario"],
-    // The lane refuses an unknown case name, an unknown argument or an endpoint it cannot derive with
-    // exit 2 and NOTHING read from the lane. GNU make reports any failed recipe as 2, so without this
-    // the CLI would fold a refusal into "a gate failed (exit 1)" — a false sentence about an
-    // invocation that never ran. Declared here, printed as the refusal it is.
-    refusalIsMisuse: true,
+    // NO `refusalIsMisuse`, for the measured reason `certify` and `citation` state: GNU make reports
+    // EVERY failed recipe as exit 2 and cannot tell a RED case from a typo, so make's status is not
+    // consulted for this verb at all. The LANE records its own verdict in the run's artifact
+    // directory and this file READS it: 1 when the runner ran and failed, 2 when the pair's
+    // `scenarios/` refused before anything was measured, and 1 — never 2 — when the record itself
+    // cannot be read, because «I could not look» is never «you typed it wrong».
     summary: "Run the ONE multi-repository scenario against this run's live lane",
+    // This verb's codes are no longer the generic recipe pair: a RED run is exit 1 carrying the
+    // RUNNER's own number, and the only 2 that is not a typo is the named refusal. So the page states
+    // them itself, exactly as `certify`, `citation` and `doctor` do.
+    exitCodes: [
+      "0  green — the runner exited 0; its report is in the run's artifact directory",
+      "1  the lane RAN and failed: the run's status record carries `lane: RED — the runner exited N`, naming the RUNNER's own code with the report path — never 2, because the invocation was valid. A record that cannot be read answers 1 as well, saying it could not determine the lane's status, because «I could not look» is never «you typed it wrong»",
+      "2  misuse: an unknown flag or a bad value — or this command's own named refusal, where the pair's `scenarios/` is absent, empty or unlistable and NOTHING was measured",
+    ],
     guarantees: [
       "the cases are DISCOVERED IN THE PAIR: `scenarios/lib/lane.mjs` resolves the pair's own `scenarios/` directory through the pair selector (the same selection `up` reads), lists the case files there and runs `node --test` over them, propagating the runner's exit code",
       "it derives every endpoint from `RUN_ID` and the pair's manifest, and hands the child the lane's ABSOLUTE path as `TESTENV_LANE`, so a case in another repository imports the machinery without guessing a relative path",
@@ -272,7 +286,14 @@ export const COMMANDS = Object.freeze([
   },
 ]);
 
-const BY_NAME = new Map(COMMANDS.map((command) => [command.name, command]));
+/**
+ * The table indexed by verb, derived from {@link COMMANDS} and never written out a second time.
+ *
+ * Exported because the surface checks — `commandHelp` for one verb, and the byte comparison of every
+ * `--help` page — read the same table this file dispatches on: a reader that looked verbs up its own
+ * way would answer about a surface the program does not have.
+ */
+export const BY_NAME = new Map(COMMANDS.map((command) => [command.name, command]));
 
 /** A human's mistake: exit 2, and no child process was ever created. */
 class UsageError extends Error {}
@@ -369,9 +390,7 @@ export function commandHelp(command) {
   const generic = [
     "0  the recipe is green",
     "1  the recipe failed (its own exit code is printed on stderr first)",
-    command.refusalIsMisuse === true
-      ? "2  misuse, OR this command's own declared refusal where NOTHING was measured — nothing is started"
-      : "2  misuse: bad flag, bad value, unknown command — nothing is started",
+    "2  misuse: bad flag, bad value, unknown command — nothing is started",
   ];
   for (const line of command.exitCodes ?? generic) lines.push(`    ${line}`);
   return `${lines.join("\n")}\n`;
@@ -526,6 +545,65 @@ function makeBin() {
 }
 
 /**
+ * `scenario`'s exit code, decided by the record the LANE wrote and never by make's status.
+ *
+ * The three verdicts are the record's whole point (S5): a run that MEASURED something and failed is a
+ * result (1), a run whose pair refused before measuring anything is an invocation-level stop (2, kept
+ * because the documented refusals are frozen), and a green run is 0. The fourth case is the one this
+ * feature exists for as much as the RED one — a record that cannot be read is «I could not look», so
+ * it answers 1 with a sentence that says exactly that and never borrows the word `misuse`.
+ *
+ * @param {object} env - the dispatch environment, whose `RUN_ID` (and an absolute
+ *   `RUN_ARTIFACTS_PATH`) is what the resolver reads
+ * @param {object} err - the stream a refusal is written to
+ * @returns {number} 0, 1 or 2
+ */
+function laneExit(env, err) {
+  let read;
+  try {
+    read = readScenarioStatus(scenarioStatusDirectory(env));
+  } catch (error) {
+    // The record's DIRECTORY could not even be named — still "I could not look", and still not the
+    // human's typing, so it answers the same 1 with the same shape of sentence.
+    err.write(
+      "\ntestenv: scenario could NOT determine the lane's status — the run's artifact directory could not be derived " +
+        `(${error.message}).\n  exit 1: nothing about the lane's outcome is claimed here, and nothing about your invocation either\n`,
+    );
+    return 1;
+  }
+
+  if (!read.ok) {
+    err.write(
+      `\ntestenv: scenario could NOT determine the lane's status — ${read.reason}.\n` +
+        `  the record it read is ${read.path}\n` +
+        "  exit 1: nothing about the lane's outcome is claimed here, and nothing about your invocation either\n",
+    );
+    return 1;
+  }
+
+  const { verdict, code, report } = read.record;
+
+  // The child already printed `lane: GREEN`; a green record adds nothing and exits 0.
+  if (verdict === "green") return 0;
+
+  if (verdict === "refused") {
+    // BYTE FOR BYTE the sentence this verb printed when every failed recipe was read as a refusal.
+    // The documented refusals (the pair's `scenarios/` absent, empty or unlistable) are
+    // invocation-level stops, and S5 freezes them: their status and their wording do not move.
+    err.write(
+      "\ntestenv: scenario REFUSED (exit 2) — the recipe refused before it measured anything, so this is misuse, not a failed check.\n",
+    );
+    return 2;
+  }
+
+  // RED: the runner RAN and failed, and the code printed is the record's own — never normalised,
+  // never guessed from make's 2.
+  const where = report === null ? "and it wrote no report on this Node" : `and the report of what it saw is ${report}`;
+  err.write(`\ntestenv: scenario — lane: RED — the runner exited ${code}; ${where}.\n`);
+  return 1;
+}
+
+/**
  * The CLI entry point. Returns 0/1/2 and never throws for a human error.
  *
  * @param {string[]} argv
@@ -575,10 +653,11 @@ export async function main(argv, io = {}) {
 
   if (result.status === 0) return 0;
 
-  if (plan.command.refusalIsMisuse === true && result.status === 2) {
-    err.write(`\ntestenv: ${plan.command.name} REFUSED (exit 2) — the recipe refused before it measured anything, so this is misuse, not a failed check.\n`);
-    return 2;
-  }
+  // A SCENARIO'S STATUS IS NOT MAKE'S. GNU make folds every failed recipe into 2 and cannot tell a
+  // red case from a typo, so this verb — and only this verb — reads the verdict the lane wrote. Every
+  // other command keeps the sentence it has always printed, because none of them declares
+  // `refusalIsMisuse` and none of them records its outcome anywhere.
+  if (plan.command.name === "scenario") return laneExit(plan.env, err);
 
   err.write(`\ntestenv: ${plan.command.name} failed — make ${plan.command.target} exited ${result.status}. That is exit 1, not 2: your input was valid and the recipe ran.\n`);
   return 1;

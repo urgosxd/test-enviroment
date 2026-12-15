@@ -1081,7 +1081,7 @@ export function artifactDirectory(env = process.env) {
 }
 
 /** The status record's decided name: ONE file, in the run's own artifact directory. */
-const SCENARIO_STATUS_FILE = "scenario-status.json";
+export const SCENARIO_STATUS_FILE = "scenario-status.json";
 
 /** The verdicts a record may carry — CLOSED, because a caller's 2-versus-1 decision reads it. */
 const SCENARIO_VERDICTS = ["green", "red", "refused"];
