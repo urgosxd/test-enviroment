@@ -109,9 +109,20 @@ const INDEX_MAX = 99;
 /** The default lane's block, kept exactly as it always was. */
 const DEFAULT_INDEX = 240;
 
-/** The container port the backend binds, and the container port nginx serves. */
+/**
+ * The container ports the stack binds INSIDE its own network, one per server: the backend's
+ * application port, nginx's port, and the frontend application server's port (the one the public
+ * base URL points at and nginx proxies to). Only the PUBLISHED host side moves with the run id; these
+ * stay fixed, because the pair's in-container wiring is not run-scoped.
+ *
+ * The third has no home in the pair's manifest vocabulary, which declares the PUBLISHED host port
+ * (`port_env`/`port_from`) and nothing about an in-container port — so it is declared here, ONCE, as
+ * a named constant beside the other two, and every composition reads it. A base URL that moves under
+ * a running pair is a silent break, not a refactor.
+ */
 export const BACKEND_CONTAINER_PORT = 4173;
 export const WEB_CONTAINER_PORT = 80;
+export const FRONTEND_CONTAINER_PORT = 8080;
 
 /** FNV-1a over the verbatim id: small, dependency-free, and stable across Node versions. */
 function fnv1a(value) {
@@ -245,7 +256,7 @@ export function profile(runId = undefined, pair = undefined, options = {}) {
     RUN_INGEST_BASE_URL: `http://${address}:${BACKEND_CONTAINER_PORT}`,
     // Both stay in-network: they are compose service names, so they are already run-scoped by
     // the run's own project network.
-    RUN_PUBLIC_BASE_URL: `http://${frontend.service}:8080`,
+    RUN_PUBLIC_BASE_URL: `http://${frontend.service}:${FRONTEND_CONTAINER_PORT}`,
     RUN_E2E_BASE_URL: `http://${frontend.webService}:${WEB_CONTAINER_PORT}`,
     // Docker prefixes a project's volumes with the project name; named here so the run's shell can
     // export them for `scripts/compose.sh` (`scripts/run-profile.sh`) and so the `down` recipe can
