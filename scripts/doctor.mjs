@@ -46,13 +46,13 @@
  * COMPONENTS — the manifest, read by `scripts/pair.mjs`'s own reader; then four facts per component:
  * the clone exists, the declared ref EXISTS in it, the checkout is AT that ref, and whether the tree is
  * dirty. A detached HEAD is NORMAL here and is never a failure: a pinned component is legitimately
- * detached. And then a FIFTH, distinct line (S15): the image tag this component's bytes would produce
- * — `<head12>-<diff16>`, DERIVED through `scripts/image-freshness.mjs`'s `stampOf` and
- * `scripts/image-tag.mjs`'s `tagOf`, never read from the environment — and whether an image carries
- * it. Present is a PASS naming the image identity; ABSENT is a NOTE saying NOT BUILT YET, because an
- * unbuilt image is not an inapt pair; and a tag nobody could derive, a daemon nobody could reach or a
- * compose include that names no repository are NOT MEASURED, with the reason. That line is PASS, NOTE
- * or NOT MEASURED and has no way to reach NOT APT.
+ * detached. And then a FIFTH, distinct line (S15): the image tag this component's bytes would produce —
+ * `<head12>-<diff16>-<untracked12>`, the WHOLE tree identity, untracked content included, DERIVED through
+ * `scripts/image-freshness.mjs`'s `stampOf` and `scripts/image-tag.mjs`'s `tagOf`, never read from the
+ * environment — and whether an image carries it. Present is a PASS naming the image identity; ABSENT is a
+ * NOTE saying NOT BUILT YET, because an unbuilt image is not an inapt pair; and a tag nobody could derive,
+ * a daemon nobody could reach or a compose include that names no repository are NOT MEASURED, with the
+ * reason. That line is PASS, NOTE or NOT MEASURED and has no way to reach NOT APT.
  *
  * CASE — the pair's case directory holds at least one case file (the names are printed), and each case
  * reaches the lane through `TESTENV_LANE`, which is the contract the pair's own `AGENTS.md` states. A
@@ -87,8 +87,9 @@ import { CASE_SUFFIX, PAIR_SCENARIOS_DIRECTORY } from "../scenarios/lib/lane.mjs
 // THE TREE IDENTITY OF AN IMAGE IS DERIVED, and both halves come from the modules that already own
 // them: `stampOf` computes a component's current stamp (`scripts/image-freshness.mjs` derives the
 // values the compose render exports as `STAMP_<COMPONENT>_TAG`), and `tagOf` turns that stamp into the
-// `<head12>-<diff16>` grammar (`scripts/image-tag.mjs`). A second derivation here would be a second
-// answer to "which bytes is this image", and the tag and the render could disagree.
+// `<head12>-<diff16>-<untracked12>` grammar (`scripts/image-tag.mjs`), which names the WHOLE tree
+// identity, untracked content included. A second derivation here would be a second answer to "which
+// bytes is this image", and the tag and the render could disagree.
 import { stampOf } from "./image-freshness.mjs";
 import { serviceKeyOf, tagOf, UNIDENTIFIED_TREE_TAG } from "./image-tag.mjs";
 import { load as loadPack } from "./pack.mjs";
@@ -530,11 +531,11 @@ export function diagnose(input, io, lines = []) {
      * an image carries it.
      *
      * The tag is DERIVED, never read. `scripts/image-freshness.mjs`'s `stampOf` computes the tree
-     * identity and `scripts/image-tag.mjs`'s `tagOf` turns it into `<head12>-<diff16>` — the same one
-     * computation the compose render exports as `STAMP_<COMPONENT>_TAG`. Reading that variable from the
-     * environment instead would be reading the Makefile's exports, which S13 forbids for the same reason
-     * it forbids `PAIR_*`: an unset variable would print a confident wrong answer about a pair nobody
-     * looked at.
+     * identity and `scripts/image-tag.mjs`'s `tagOf` turns it into `<head12>-<diff16>-<untracked12>`, the
+     * WHOLE tree identity — untracked content included — in the same one computation the compose render
+     * exports as `STAMP_<COMPONENT>_TAG`. Reading that variable from the environment instead would be
+     * reading the Makefile's exports, which S13 forbids for the same reason it forbids `PAIR_*`: an
+     * unset variable would print a confident wrong answer about a pair nobody looked at.
      *
      * The REPOSITORY comes from the pair's own compose include, because that is the only place the
      * repository names are spelled; when none can be read, the bare tag is reported and the repositories

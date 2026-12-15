@@ -602,21 +602,47 @@ test("S2: nothing is written when the descriptor cannot be selected at all — N
 // ---------------------------------------------------------------------------------------
 // S15 — the SECOND component fact: the image tag those bytes would produce, and whether it is built
 //
-// The tag is `<head12>-<diff16>` (`scripts/image-tag.mjs`), and the REPOSITORY it hangs off is read out
+// The tag is `<head12>-<diff16>-<untracked12>` (`scripts/image-tag.mjs`) — the WHOLE tree identity, the
+// untracked part included — and the REPOSITORY it hangs off is read out
 // of the pair's own compose include, because that is the only place the repository names are spelled.
 // An image that is not there is "not built yet" — never inapt — so this group can only answer PASS,
 // NOTE or NOT MEASURED and can never move the verdict to NOT APT.
 // ---------------------------------------------------------------------------------------
 
-/** One tree's stamp, exactly as `scripts/image-freshness.mjs`'s `stampOf` returns a readable one. */
-function treeStamp(headChar, diffChar) {
-  return { status: "ok", head: headChar.repeat(40), diff: `sha256:${diffChar.repeat(64)}`, mode: "working-tree", root: "the fixture" };
+/**
+ * One tree's stamp, in EXACTLY the shape `scripts/image-freshness.mjs`'s `stampOf` answers for
+ * `kind: "repo"`: `head`, `diff`, the untracked COUNT and the untracked DIGEST, beside the mode and
+ * the root.
+ *
+ * EVERY PART OF THAT SHAPE IS LOAD-BEARING. The digest is the third segment of the tag, so a fake stamp
+ * without one describes an identity this tool can no longer emit: `tagOf` is all-or-nothing and answers
+ * `unknown-unknown-unknown` rather than inventing a segment for a tree nobody measured. A fixture that
+ * fakes a two-part identity therefore reds a production path that is correct on both sides — which is
+ * exactly how this file broke when the grammar gained its third segment.
+ */
+function treeStamp(headChar, diffChar, untrackedChar) {
+  return {
+    status: "ok",
+    head: headChar.repeat(40),
+    diff: `sha256:${diffChar.repeat(64)}`,
+    untracked: 1,
+    untrackedDigest: `sha256:${untrackedChar.repeat(64)}`,
+    mode: "working-tree",
+    root: "the fixture",
+  };
 }
 
-/** The tag those two characters produce: `<head12>-<diff16>`, the grammar spelled once more here. */
-function tagFrom(headChar, diffChar) {
-  return `${headChar.repeat(12)}-${diffChar.repeat(16)}`;
-}
+/**
+ * The tags those fake identities produce, HARD-CODED and never computed here.
+ *
+ * `<head12>-<diff16>-<untracked12>` (`scripts/image-tag.mjs`). Written as literals on purpose: a case that
+ * derived its expectation by calling `tagOf` — or by repeating the grammar itself — would mirror a
+ * regression in the function under test instead of catching it, and `scripts/certify.test.mjs` was burned
+ * by exactly that. Each value is checkable by eye against the fake parts above: the first 12 characters of
+ * `head`, the first 16 of the `diff` digest, the first 12 of the `untrackedDigest`.
+ */
+const BACKEND_TAG = "aaaaaaaaaaaa-cccccccccccccccc-ffffffffffff";
+const FRONTEND_TAG = "dddddddddddd-eeeeeeeeeeeeeeee-111111111111";
 
 /** Several components in one manifest, each at its own real commit. */
 function componentsManifest(entries) {
@@ -637,10 +663,10 @@ function imageLine(result, tag) {
   return found[0];
 }
 
-test("S15(i): an image that EXISTS is a PASS naming the tag as repository:head12-diff16 — and this check can never say NOT APT", (t) => {
+test("S15(i): an image that EXISTS is a PASS naming the tag as repository:head12-diff16-untracked12 — and this check can never say NOT APT", (t) => {
   const pair = buildPair(t);
-  const tag = tagFrom("a", "c");
-  const result = diagnose(pair, { stamp: () => treeStamp("a", "c") });
+  const tag = BACKEND_TAG;
+  const result = diagnose(pair, { stamp: () => treeStamp("a", "c", "f") });
 
   assert.equal(result.code, 0, result.out + result.err);
   assert.equal(result.last, "APT — every check passed.");
@@ -658,7 +684,7 @@ test("S15(i): an image that EXISTS is a PASS naming the tag as repository:head12
 
 test("S15(ii): an image that is ABSENT is a NOTE that spells the tag and says NOT BUILT YET — the verdict stays APT", (t) => {
   const pair = buildPair(t);
-  const tag = tagFrom("a", "c");
+  const tag = BACKEND_TAG;
   const reference = `fixture/backend:${tag}`;
   const run = fakeRuntime({
     components: { [pair.backend]: { head: pair.backendSha } },
@@ -669,7 +695,7 @@ test("S15(ii): an image that is ABSENT is a NOTE that spells the tag and says NO
       stderr: `scripts/image-door.sh: '${reference}' is not an image — no image, container, volume or network carries that name here, and this door acts on IMAGES only\n`,
     }),
   });
-  const result = diagnose(pair, { run, stamp: () => treeStamp("a", "c") });
+  const result = diagnose(pair, { run, stamp: () => treeStamp("a", "c", "f") });
 
   // THE VERDICT IS UNTOUCHED: every declaration resolved, so the pair is apt; only its image is unbuilt.
   assert.equal(result.code, 0, result.out + result.err);
@@ -688,12 +714,12 @@ test("S15(ii): an image that is ABSENT is a NOTE that spells the tag and says NO
 
 test("S15(iii): when the docker probe could not be measured, the image line inherits that reason and asks the door NOTHING", (t) => {
   const pair = buildPair(t);
-  const tag = tagFrom("a", "c");
+  const tag = BACKEND_TAG;
   const run = fakeRuntime({
     components: { [pair.backend]: { head: pair.backendSha } },
     docker: { status: null, stdout: "", stderr: "", error: new Error("spawnSync docker ENOENT") },
   });
-  const result = diagnose(pair, { run, stamp: () => treeStamp("a", "c") });
+  const result = diagnose(pair, { run, stamp: () => treeStamp("a", "c", "f") });
 
   assert.equal(result.code, 1, result.out + result.err);
   assert.doesNotMatch(result.out, /NOT APT/, "nothing failed: one check could not be looked at");
@@ -724,11 +750,11 @@ test("S15(iv): the tag is each component's OWN tree identity — two components 
   write(pair.pairRoot, "repositories/manifest.yaml", componentsManifest([["backend", pair.backend, pair.backendSha], ["frontend", frontend, frontendSha]]));
 
   const run = fakeRuntime({ components: { [pair.backend]: { head: pair.backendSha }, [frontend]: { head: frontendSha } } });
-  const stamps = { backend: treeStamp("a", "c"), frontend: treeStamp("d", "e") };
+  const stamps = { backend: treeStamp("a", "c", "f"), frontend: treeStamp("d", "e", "1") };
   const result = diagnose(pair, { run, stamp: (definition) => stamps[definition.component] });
 
-  const backendTag = tagFrom("a", "c");
-  const frontendTag = tagFrom("d", "e");
+  const backendTag = BACKEND_TAG;
+  const frontendTag = FRONTEND_TAG;
   assert.notEqual(backendTag, frontendTag, "the fixture is real: two different trees produce two different tags");
   assert.equal(result.code, 0, result.out + result.err);
 
@@ -746,8 +772,8 @@ test("S15(iv): the tag is each component's OWN tree identity — two components 
 
 test("S15(v): --json carries the tag, the repositories and the existence fact on the SAME check entry", (t) => {
   const pair = buildPair(t);
-  const tag = tagFrom("a", "c");
-  const result = diagnose(pair, { argv: ["--json"], stamp: () => treeStamp("a", "c") });
+  const tag = BACKEND_TAG;
+  const result = diagnose(pair, { argv: ["--json"], stamp: () => treeStamp("a", "c", "f") });
 
   assert.equal(result.code, 0, result.err);
   const document = JSON.parse(result.stdout);
@@ -768,7 +794,7 @@ test("S15(v): --json carries the tag, the repositories and the existence fact on
 
   // AND THE ABSENT FACT SURVIVES THE OTHER RENDERING TOO: false, not a missing key and not a string.
   const absent = fakeRuntime({ components: { [pair.backend]: { head: pair.backendSha } }, images: () => ({ status: 2, stdout: "", stderr: "not an image\n" }) });
-  const absentJson = JSON.parse(diagnose(pair, { argv: ["--json"], run: absent, stamp: () => treeStamp("a", "c") }).stdout);
+  const absentJson = JSON.parse(diagnose(pair, { argv: ["--json"], run: absent, stamp: () => treeStamp("a", "c", "f") }).stdout);
   const absentEntry = absentJson.checks.find((check) => check.id === "image");
   assert.equal(absentEntry.verdict, "NOTE");
   assert.equal(absentEntry.tag, tag);
