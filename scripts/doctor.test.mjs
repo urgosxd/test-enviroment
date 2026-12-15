@@ -324,6 +324,60 @@ test("S5: a scenarios/ directory that holds no case is NOT APT, in the exact sen
   assertNotApt(result, ["scenarios/ holds no *.test.mjs"]);
 });
 
+test("S5: a case file that EXISTS but never reads the lane is NOT APT — the file is FOUND, and the lane it cannot reach is what fails", (t) => {
+  // THE ONE DEFECT IS THE MISSING LANE READ, and that is the whole point of this case: the file exists,
+  // is committed, carries the case suffix and is discovered — so `scenarios` PASSES — and what fails is
+  // the contract the pair's own AGENTS.md states, that a case reaches the lane through TESTENV_LANE. An
+  // independent live probe found this defect on the real pair and this is the check that was never pinned:
+  // every other FAIL branch in this file already has its case, and a reducer that collapsed "found but
+  // unreachable" into "no case at all" would satisfy every one of them and fail only this one.
+  const pair = buildPair(t);
+  write(
+    pair.pairRoot,
+    "scenarios/frontend-agrees.test.mjs",
+    CASE_FILE.replace("process.env.TESTENV_LANE", "process.env.NEVER_SET_BY_THIS_CASE"),
+  );
+  // COMMITTED, so the fixture is the shape a real pair has: a tracked case whose text simply never asks
+  // for the lane. A dirty rewrite would prove the same branch but would not be the state that ships.
+  commitAll(pair.pairRoot, "the case never reads the lane");
+
+  const result = diagnose(pair);
+
+  // EXIT 1, NOT APT, and the failure NAMING the file and the environment name it never reads — asserted
+  // by the house helper, which is where the exit code and the single-stream rules already live.
+  assertNotApt(result, ["frontend-agrees.test.mjs", "process.env.TESTENV_LANE"]);
+
+  // THE FAIL LINE ITSELF, whole and anchored: the one check that failed is `lane`, and it is the CASE's
+  // lane read — not the case's existence — that it refuses. Padding is left as the report writes it, so
+  // a check id renamed or a sentence reworded turns this red.
+  const failures = result.lines.filter((line) => line.startsWith("FAIL"));
+  assert.equal(failures.length, 1, `exactly one check failed: ${result.out}`);
+  assert.match(
+    failures[0],
+    /^FAIL\s+lane — the case file frontend-agrees\.test\.mjs never reads process\.env\.TESTENV_LANE, so it cannot reach the lane the way this pair's AGENTS\.md says a case does$/,
+    `the failure is the LANE check, in its own sentence: ${failures[0]}`,
+  );
+
+  // THE VERDICT BLOCK REPEATS IT: a NOT APT that only counted would leave a reader scrolling back, which
+  // is the count-without-a-subject defect this report exists to avoid.
+  assert.match(result.out, /^NOT APT — 1 check\(s\) failed:$/m, `the verdict counts one failure: ${result.out}`);
+  assert.match(
+    result.out,
+    /^ {2}- frontend-agrees\.test\.mjs: the case file frontend-agrees\.test\.mjs never reads process\.env\.TESTENV_LANE/m,
+    `the verdict block repeats the detail, naming the case file as the subject: ${result.out}`,
+  );
+
+  // THE DISTINCTION THIS CASE EXISTS FOR: the pair DOES hold a case and the check that looks for one
+  // PASSES. If `scenarios` ever reported FAIL here, the two different defects — "no case" and "a case
+  // that cannot reach the lane" — would have been collapsed into one answer.
+  assert.ok(
+    result.lines.some((line) => /^PASS\s+scenarios — .*holds 1 case file\(s\): frontend-agrees\.test\.mjs$/.test(line)),
+    `the case was FOUND, so the scenarios check passes: ${result.out}`,
+  );
+  assert.equal(failures.some((line) => line.includes("scenarios")), false, `scenarios is not the failure: ${result.out}`);
+  assert.doesNotMatch(result.out, /holds no \*\.test\.mjs/, "this is NOT the missing-case case, and must not borrow its sentence");
+});
+
 test("S3: a pack.yaml role that resolves to no tracked path is NOT APT, naming the declaration", (t) => {
   const pair = buildPair(t);
   write(pair.pairRoot, "pack.yaml", packYaml({ stackApi: "contracts/does-not-exist.json" }));
