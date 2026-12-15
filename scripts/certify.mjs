@@ -76,6 +76,17 @@
  * two distinct stamps: "cannot prove this image came from these bytes". The anti-pattern this stops
  * is a certificate describing an image older than the code it names.
  *
+ * ## …and the CONTAINER that runs must be that image's
+ *
+ * A stamp is a fact about an IMAGE, and an image is not a process. So `stamps` and `record` also read
+ * each build service's RUNNING container and compare its image id with the image this run stamped
+ * (`proveRunningContainers`, through `scripts/recreate-stale.mjs`'s own readers and its `stale()`
+ * decision — this file types no docker command and is not a second container reader). `stamps` runs
+ * BEFORE the scenario, so it may recreate a stale container and RE-READ it; `record` runs AFTER the
+ * scenario, so it NEVER recreates — it refuses, and writes no record. A service with NO container is
+ * `absent` and is PRINTED, never refused: `migrate-llmwiki` is one-shot and exits after its work, so
+ * refusing that would break every healthy run.
+ *
  * ## RETENTION IS GOVERNED BY THE RECORDS, and it is the one destructive act here
  *
  * `record` PRUNES, before it writes its record, the images of THIS PAIR'S OWN BUILT REPOSITORIES that
@@ -167,6 +178,10 @@ import { profile } from "./run-profile.mjs";
 import { resolvePairRoot, withoutInheritedGitContext } from "./pack.mjs";
 import { tagOf, tagOfImage } from "./image-tag.mjs";
 import { CLEAN_UNTRACKED_DIGEST, gitText, resolve, treeIdentity } from "./repositories.mjs";
+// THE CONTAINER READERS ARE THAT MODULE'S, and this file imports them instead of spelling a second
+// way to ask Docker about a container: `scripts/recreate-stale.mjs` is the ONLY place in this
+// repository that reads a container's image id, and `certify` proves the same fact by CALLING it.
+import { ABSENT, CURRENT, containerOfService, recreateService, runningImageOf, stale } from "./recreate-stale.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -977,6 +992,133 @@ export function stampsFromImages(model, listImages) {
 }
 
 // ---------------------------------------------------------------------------------------
+// S3 — the container that RUNS must be the container of the image this run stamped
+// ---------------------------------------------------------------------------------------
+
+/**
+ * PROVE THAT WHAT RUNS IS THE IMAGE THIS RUN STAMPED, or refuse — the hole this phase exists to close.
+ *
+ * A stamp is read off an IMAGE, and an image is not a process. `up --build` rebuilds an image and then
+ * does not necessarily replace a running container whose only difference is that image (D7 fixed `up`
+ * by recreating the stale ones), so a certification could read FRESH labels off the new images while
+ * the scenario ran against the OLD process and report CERTIFIED. This function is the second half of
+ * that guard, INSIDE the certification: one line per build service, and a refusal instead of a green
+ * when the container still runs other bytes.
+ *
+ * IT REUSES AND DOES NOT RE-IMPLEMENT. `scripts/recreate-stale.mjs` owns the decision ({@link stale}),
+ * the container read, the running-image read and the recreation; this function injects them and
+ * interprets the three answers it already defines: CURRENT, ABSENT and RECREATE. There is therefore
+ * still exactly ONE `docker inspect` on a container in this repository, and `certify` types no docker
+ * command of its own.
+ *
+ * WHAT IT COMPARES AGAINST IS THE IMAGE THIS RUN STAMPED, which is the entry `stampsFromImages`
+ * resolved from the door's own `list` for this service's rendered ref: the labels that pass
+ * `compareStamps` and the id a container must be running are then two facts about ONE image, read from
+ * one place. A service whose image carries no stamp at all has nothing to compare here, and it is
+ * printed as NOT MEASURED instead of being guessed at — `compareStamps` is what refuses that state for
+ * a declared component, and this function must not become a second, differently worded refusal.
+ *
+ * A SERVICE WITH NO CONTAINER IS `absent`, AND THAT IS NOT A REFUSAL. `migrate-llmwiki` is a ONE-SHOT
+ * service: it runs the migrations and EXITS, so `docker compose ps -q migrate-llmwiki` answers nothing
+ * in a healthy lane. Refusing that would break every run for a state that is correct.
+ *
+ * TWO MODES, ONE FUNCTION. `recreate: true` is the `stamps` phase, which runs BEFORE the scenario, so a
+ * stale container may be recreated through the guard and RE-READ: compose makes a NEW container, and
+ * a service that comes back on the old image is a refusal naming the component, the container and the
+ * stamped tag and id. `recreate: false` is the `record` phase, which runs AFTER the scenario: the
+ * scenario already measured something, so recreating there would make the record describe a container
+ * the scenario never touched — it refuses instead, and therefore writes no record.
+ *
+ * @param {object} input
+ * @param {object} input.model the rendered compose model (`scripts/compose.sh config --format json`)
+ * @param {object[]} input.entries the stamps this phase resolved (`stampsFromImages`), one per build
+ *   service, each carrying the door's id (`idInformational`) and the ref it answered for
+ * @param {{containerOf: Function, runningImage: Function, recreate: Function}} input.readers the
+ *   module's readers, injected so no case needs a daemon
+ * @param {boolean} [input.recreate] may this phase recreate a stale container? `stamps` yes, `record` no
+ * @returns {{lines: string[], refusals: string[]}} the lines this phase prints, and the sentences that
+ *   make it exit 1 — a refusal here always means NO record was written
+ */
+export function proveRunningContainers({ model, entries, readers, recreate = false }) {
+  const lines = [];
+  const refusals = [];
+  const byRef = new Map();
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    if (typeof entry?.image !== "string" || entry.image === "") continue;
+    if (byRef.has(entry.image) !== true) byRef.set(entry.image, entry);
+  }
+
+  for (const [service, declared] of Object.entries(model?.services ?? {})) {
+    // ONLY A SERVICE THAT DECLARES A BUILD OWNS AN IMAGE THIS RUN COULD HAVE STAMPED: a pulled image
+    // (`pgvector/…`) never moves with the tree, so it is out of reach by construction, exactly as it
+    // is for the guard `up` runs.
+    if (declared === null || typeof declared !== "object" || declared.build === undefined) continue;
+    const ref = typeof declared.image === "string" ? declared.image.trim() : "";
+    const stamped = ref === "" ? undefined : byRef.get(ref);
+    const stampedId = typeof stamped?.idInformational === "string" && stamped.idInformational !== "" ? stamped.idInformational : undefined;
+    const component = typeof stamped?.component === "string" && stamped.component !== "" ? stamped.component : undefined;
+    if (ref === "" || stampedId === undefined || component === undefined) {
+      lines.push(
+        `certify: not measured ${service} — no image this run stamped is named by '${ref === "" ? "(no image)" : ref}', so which bytes its container runs was not compared`,
+      );
+      continue;
+    }
+
+    const container = readers.containerOf(service);
+    const hasContainer = container !== null && container !== undefined && container !== "";
+    const running = hasContainer ? readers.runningImage(container) : null;
+    const decision = stale({ running, resolved: stampedId, service });
+
+    if (decision === CURRENT) {
+      lines.push(`certify: current ${service} — its container ${container} runs ${running}, the image this run stamped (${ref})`);
+      continue;
+    }
+    if (decision === ABSENT) {
+      // THE ONE-SHOT CASE, printed and never refused: a service that exits after its work has no
+      // container to compare, and that state is correct rather than a hole.
+      lines.push(
+        `certify: absent ${service} — no container runs for it, so there is nothing to compare (a one-shot service exits after its work)`,
+      );
+      continue;
+    }
+
+    // RECREATE: the container runs bytes that are not the image this run stamped. WHAT HAPPENS NEXT IS
+    // THE PHASE'S DECISION, and the sentence names THE COMPONENT, THE CONTAINER and the STAMPED TAG AND
+    // ID in both branches, because those three are what a human needs to act.
+    const subject = `${component}'s service '${service}', container ${container} runs ${running}, while the image this run stamped is ${ref} id=${stampedId}`;
+    if (recreate !== true) {
+      refusals.push(
+        `certify: refusing to certify a container that runs other bytes — ${subject}; this phase does NOT recreate, because the scenario has already run and a recreation now would make the record describe a container the scenario never touched, so NO record was written`,
+      );
+      continue;
+    }
+
+    readers.recreate(service);
+
+    // THE RE-READ IS THE ASSERTION: a forced recreation makes a NEW container, so both answers are read
+    // again — a service that comes back on the old image, or on no container at all, is a REFUSAL.
+    const after = readers.containerOf(service);
+    const afterHasContainer = after !== null && after !== undefined && after !== "";
+    const afterId = afterHasContainer ? readers.runningImage(after) : null;
+    if (afterId === null) {
+      refusals.push(
+        `certify: refusing to certify a container that runs other bytes — ${subject}, and it has NO container after it was recreated, so nothing proves which bytes run`,
+      );
+      continue;
+    }
+    if (afterId !== stampedId) {
+      refusals.push(
+        `certify: refusing to certify a container that runs other bytes — ${subject}, and it STILL runs ${afterId} (container ${after}) after a recreate, so the bytes the scenario would measure are not the bytes this run stamped`,
+      );
+      continue;
+    }
+    lines.push(`certify: recreated ${service} — container ${container} (${running}) was replaced by ${after} running ${afterId}, the image this run stamped for ${component}`);
+  }
+
+  return { lines, refusals };
+}
+
+// ---------------------------------------------------------------------------------------
 // Retention: the records govern which images survive
 // ---------------------------------------------------------------------------------------
 
@@ -1213,6 +1355,18 @@ function stampsPhase({ argv, context, out, err }) {
     lines.push(`  ${identity.name}  ${image.image}  idInformational=${image.idInformational ?? "(unknown)"}  head=${image.head}  diff=${image.diff}`);
   }
   for (const name of ignored) lines.push(`  ignored: ${name} (not a component this manifest declares)`);
+
+  // THE CONTAINER GUARD, AFTER the stamps and BEFORE the scenario runs (S3/S7e): a stamp read off a
+  // fresh image proves nothing about a container still running the old bytes, and THIS is the only
+  // position before the scenario. A recreation is allowed here because nothing has been measured yet.
+  const containers = proveRunningContainers({ model: context.model(), entries, readers: context.containers, recreate: true });
+  lines.push(...containers.lines);
+  if (containers.refusals.length > 0) {
+    out.write(`${lines.join("\n")}\n`);
+    for (const refusal of containers.refusals) err.write(`${refusal}\n`);
+    return 1;
+  }
+
   lines.push("certify: every declared component's image carries the stamp of the bytes this phase resolved");
   out.write(`${lines.join("\n")}\n`);
   return 0;
@@ -1232,6 +1386,17 @@ function recordPhase({ argv, context, out, err }) {
   const problems = compareStamps(identities, entries);
   if (problems.length > 0) {
     for (const problem of problems) err.write(`${problem}\n`);
+    return 1;
+  }
+
+  // THE CONTAINER GUARD, RE-CHECKED AND WITH `recreate: false` (S3/S7e). This phase runs AFTER the
+  // scenario, so a recreation here would swap the container the scenario measured for one it never
+  // touched, and the record would describe bytes nobody ran. It REFUSES instead, which is why a stale
+  // container at this point writes NO record.
+  const containers = proveRunningContainers({ model: context.model(), entries, readers: context.containers, recreate: false });
+  if (containers.refusals.length > 0) {
+    for (const line of containers.lines) out.write(`${line}\n`);
+    for (const refusal of containers.refusals) err.write(`${refusal}\n`);
     return 1;
   }
 
@@ -1283,6 +1448,9 @@ function recordPhase({ argv, context, out, err }) {
   lines.push(
     `certify: verdict ${composed.record.verdict} — mode ${decision.mode}${decision.localOnly ? " (LOCAL-ONLY)" : ""}, publishable: ${decision.publishable}`,
   );
+  // THE CONTAINERS THIS RECORD DESCRIBES, printed with it: the check ran above, before the artifact and
+  // before the prune, so these lines are the ones that make the record honest about WHAT RAN.
+  lines.push(...containers.lines);
   // THE REMOVALS ARE PRINTED AFTER THE RECORD LINE, and they are printed as they happened: the record
   // line is the phase's own outcome, and a deletion nobody can see is a deletion nobody can audit.
   lines.push(...retained.lines);
@@ -1301,9 +1469,11 @@ function recordPhase({ argv, context, out, err }) {
  * @param {{out?: object, err?: object, env?: object, identities?: Function, pairIdentity?: Function,
  *          stamps?: Function, tool?: Function, artifact?: Function, pairRoot?: Function,
  *          model?: Function, listImages?: Function, removeImage?: Function, recordNames?: Function,
+ *          containerOf?: Function, runningImage?: Function, recreateContainer?: Function,
  *          now?: Function}} [io] every
  *   reader is injectable, which is what lets the unit cases prove the refusals without Docker, the
- *   network or a writable product checkout
+ *   network or a writable product checkout — `containerOf`, `runningImage` and `recreateContainer` are
+ *   `scripts/recreate-stale.mjs`'s own readers, so the container guard is provable the same way
  * @returns {number} 0 green, 1 measured and refused, 2 misuse with nothing started
  */
 export function main(argv, io = {}) {
@@ -1328,6 +1498,14 @@ export function main(argv, io = {}) {
     stamps: io.stamps ?? (() => stampsFromImages(model(), context.listImages)),
     listImages: io.listImages ?? imagesOfRepositories,
     removeImage: io.removeImage ?? removeOneImage,
+    // THE CONTAINER GUARD'S EFFECTS, imported from `scripts/recreate-stale.mjs` and never re-spelled:
+    // the container read, the running-image read and the recreation all belong to that module, so this
+    // file cannot become a second place that inspects a container.
+    containers: {
+      containerOf: io.containerOf ?? containerOfService,
+      runningImage: io.runningImage ?? runningImageOf,
+      recreate: io.recreateContainer ?? recreateService,
+    },
     tool: io.tool ?? toolNow,
     pairDirectory: io.pairRoot ?? pairDirectoryNow,
     artifact:

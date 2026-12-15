@@ -156,6 +156,11 @@ function io(pairRoot, identities, overrides = {}) {
     model: () => ({ services: {} }),
     listImages: () => ({ ok: true, images: [] }),
     removeImage: () => ({ ok: true }),
+    // THE CONTAINER READERS TOO, and for the same reason: the guard asks about REAL containers, and no
+    // case in this file may reach a daemon. A model with no service (the default) asks nothing at all;
+    // a model WITH services answers `absent` here, which is a printed line and not a refusal — and a
+    // case about a running container injects its own readers (`fakeContainers`).
+    containerOf: () => null,
     ...overrides,
   };
 }
@@ -1456,7 +1461,7 @@ test("S2/D5b(a): an image this pair built that NO record names is REMOVED, and t
   assert.equal(recordAt(pair, "two-agents").verdict, "CERTIFIED");
 });
 
-test("S2/D5b(b): an image a record names SURVIVES on the same run, and the id and the ref are both names", (t) => {
+test("S2/D5b(b): an image a record names SURVIVES on the same run, and the TAG is the name that protects it — a different id under it does not endanger it", (t) => {
   const named = doorImage("testenv/llmwiki", OWN_TAG_BACKEND, imageId("b"));
   const unnamed = doorImage("testenv/llmwiki", OWN_STALE_TAG, imageId("c"));
 
@@ -1813,4 +1818,385 @@ test("S2/T2(l): `recordNamesUnder` reads `idInformational` for NOTHING — the t
   assert.equal(pruned.run.code, 0, pruned.run.err);
   assert.deepEqual(pruned.door.removed, [underTheField.id], "the id under `idInformational` protects nothing; the tag does");
   assert.equal(pruned.run.out.includes(underTheTag.id), false, "and the image the tag names is never printed as removed");
+});
+
+// ---------------------------------------------------------------------------------------
+// S3 — the container that RUNS must be the container of the image this run stamped
+//
+// `certify` reads a stamp off an IMAGE, and an image is not a process: `up` was proven to recreate a
+// stale container (D7), and a certification could still read FRESH labels off the new images while the
+// scenario ran against the OLD process. So the phases read each build service's RUNNING container and
+// compare its image id with the image this run stamped — with `scripts/recreate-stale.mjs`'s own
+// readers and its `stale()` decision, never a second implementation.
+//
+// No case touches Docker: the three effects (the container read, the running-image read and the
+// recreation) arrive through `io`, exactly as the module's own suite injects them.
+// ---------------------------------------------------------------------------------------
+
+/**
+ * The stamps of THIS pair's four BUILD services, as `stampsFromImages` resolves them from the door:
+ * `llmwiki` and `migrate-llmwiki` are one component's image under two service names, and `server` and
+ * `web` are the other's.
+ */
+const GUARD_STAMPS = () => [
+  { component: "backend", image: `testenv/llmwiki:${OWN_TAG_BACKEND}`, idInformational: imageId("d"), head: BACKEND_HEAD, diff: CLEAN_DIFF_HASH },
+  { component: "backend", image: `testenv/llmwiki:${OWN_TAG_BACKEND}`, idInformational: imageId("d"), head: BACKEND_HEAD, diff: CLEAN_DIFF_HASH },
+  { component: "frontend", image: `testenv/agentdoc-server:${OWN_TAG_FRONTEND}`, idInformational: imageId("e"), head: FRONTEND_HEAD, diff: CLEAN_DIFF_HASH },
+  { component: "frontend", image: `testenv/agentdoc-web:${OWN_TAG_FRONTEND}`, idInformational: imageId("e"), head: FRONTEND_HEAD, diff: CLEAN_DIFF_HASH },
+];
+
+/**
+ * A fake for the container layer: which container runs each service, which image that container runs,
+ * and what a recreation does to it.
+ *
+ * `after` is the SECOND answer a service gives once it has been recreated, because compose makes a NEW
+ * container — a fake that answered the same ids twice could not tell a real re-read from no re-read at
+ * all. A service absent from the plan answers NO container, which is the `migrate-llmwiki` case.
+ */
+function fakeContainers(plan) {
+  const recreated = [];
+  const current = new Map();
+  const imageOfContainer = new Map();
+  for (const [service, entry] of Object.entries(plan)) {
+    current.set(service, { container: entry.container ?? null, image: entry.image ?? null });
+    if (entry.container !== undefined) imageOfContainer.set(entry.container, entry.image);
+    if (entry.after !== undefined) imageOfContainer.set(entry.after.container, entry.after.image);
+  }
+  return {
+    recreated,
+    containerOf: (service) => current.get(service)?.container ?? null,
+    runningImage: (container) => imageOfContainer.get(container),
+    recreateContainer: (service) => {
+      recreated.push(service);
+      const after = plan[service]?.after;
+      if (after !== undefined) current.set(service, { container: after.container, image: after.image });
+    },
+  };
+}
+
+/** One phase call whose model, stamps and container readers are the guard's own fixtures. */
+function guardRun(pair, fake, argv, overrides = {}) {
+  return call(
+    argv,
+    io(pair, CLEAN(), {
+      env: { CERTIFY_FEATURE: "two-agents" },
+      model: MODEL,
+      stamps: GUARD_STAMPS,
+      containerOf: fake.containerOf,
+      runningImage: fake.runningImage,
+      recreateContainer: fake.recreateContainer,
+      ...overrides,
+    }),
+  );
+}
+
+/** The plan in which every build service except the one-shot one is current. */
+const ALL_CURRENT = (overrides = {}) => ({
+  llmwiki: { container: "c-llmwiki", image: imageId("d") },
+  server: { container: "c-server", image: imageId("e") },
+  web: { container: "c-web", image: imageId("e") },
+  ...overrides,
+});
+
+test("S3/T3(a): a container that runs the stamped image is CURRENT — both phases are green and the record is written", (t) => {
+  const pair = scratchPair(t);
+  const fake = fakeContainers(ALL_CURRENT());
+
+  const stamped = guardRun(pair, fake, ["stamps"]);
+  assert.equal(stamped.code, 0, stamped.err);
+  assert.equal(stamped.err, "", "a phase whose containers are current says nothing on stderr");
+  // ONE LINE PER SERVICE, naming the service and the id it RUNS: a green that did not print what it
+  // measured would be a claim about a container nobody can check.
+  assert.ok(stamped.out.includes(`certify: current llmwiki — its container c-llmwiki runs ${imageId("d")}`), stamped.out);
+  assert.ok(stamped.out.includes(`certify: current web — its container c-web runs ${imageId("e")}`), stamped.out);
+  assert.deepEqual(fake.recreated, [], "nothing was stale, so nothing may be recreated");
+
+  const recorded = guardRun(pair, fake, ["record", "--scenario-exit", "0"]);
+  assert.equal(recorded.code, 0, recorded.err);
+  assert.equal(recordAt(pair, "two-agents").verdict, "CERTIFIED", "the record describes bytes whose containers were proven to run them");
+  assert.match(recorded.out, /certify: current llmwiki/);
+  assert.deepEqual(fake.recreated, [], "and the record phase recreated nothing either");
+});
+
+test("S3/T3(b): STALE in `stamps` is recreated through the guard, RE-READ, and the phase proceeds", (t) => {
+  const pair = scratchPair(t);
+  const fake = fakeContainers(
+    ALL_CURRENT({
+      llmwiki: { container: "c-old", image: imageId("a"), after: { container: "c-new", image: imageId("d") } },
+    }),
+  );
+
+  const stamped = guardRun(pair, fake, ["stamps"]);
+  assert.equal(stamped.code, 0, `${stamped.err}${stamped.out}`);
+  assert.deepEqual(fake.recreated, ["llmwiki"], "only the stale container is recreated, and only through the guard");
+  assert.ok(stamped.out.includes("certify: recreated llmwiki — container c-old"), stamped.out);
+  assert.ok(stamped.out.includes(imageId("a")) && stamped.out.includes(imageId("d")), `the line names BOTH ids: ${stamped.out}`);
+  assert.ok(stamped.out.includes("c-new"), "and the container that now runs them");
+  assert.match(stamped.out, /every declared component's image carries the stamp of the bytes this phase resolved/);
+
+  // THE RE-READ WAS REAL: the recreation changed what the service answers, so the `record` phase that
+  // runs after the scenario sees a CURRENT container — and writes the record the run exists for.
+  const recorded = guardRun(pair, fake, ["record", "--scenario-exit", "0"]);
+  assert.equal(recorded.code, 0, recorded.err);
+  assert.match(recorded.out, /certify: current llmwiki/);
+  assert.deepEqual(fake.recreated, ["llmwiki"], "and it recreated nothing a second time");
+  assert.equal(recordAt(pair, "two-agents").verdict, "CERTIFIED");
+});
+
+test("S3/T3(c): STALE and STILL stale after the recreate is REFUSED (1) — component, container and stamped tag and id, and NO record", (t) => {
+  const pair = scratchPair(t);
+  // THE RE-READ ANSWERS A NEW CONTAINER ON THE OLD IMAGE: the recreation happened and did not fix what
+  // it was for, which is exactly the state a green must never be issued over.
+  const fake = fakeContainers(
+    ALL_CURRENT({
+      llmwiki: { container: "c-old", image: imageId("a"), after: { container: "c-still", image: imageId("a") } },
+    }),
+  );
+  const listingBefore = readdirSync(pair).sort();
+
+  const stamped = guardRun(pair, fake, ["stamps"]);
+  assert.equal(stamped.code, 1, stamped.out);
+  assert.deepEqual(fake.recreated, ["llmwiki"], "the guard DID recreate: the refusal is about the re-read, not about skipping the act");
+  // THE SENTENCE NAMES ITS OWN SUBJECT — the component, the container's id, and the STAMPED tag and id —
+  // because a refusal a human cannot act on is a refusal that reads like a crash.
+  assert.match(stamped.err, /refusing to certify a container that runs other bytes/);
+  assert.ok(stamped.err.includes("backend"), `the component: ${stamped.err}`);
+  assert.ok(stamped.err.includes("c-old"), `the container that ran the old bytes: ${stamped.err}`);
+  assert.ok(stamped.err.includes(`testenv/llmwiki:${OWN_TAG_BACKEND}`), `the stamped tag: ${stamped.err}`);
+  assert.ok(stamped.err.includes(`id=${imageId("d")}`), `the stamped id: ${stamped.err}`);
+  assert.ok(stamped.err.includes(imageId("a")), `the id it really runs: ${stamped.err}`);
+  // AND NOTHING WAS WRITTEN: the pair's directory is the state it was, so no record describes the
+  // containers this refusal named.
+  assert.deepEqual(readdirSync(pair).sort(), listingBefore, "a refusal writes nothing into the pair");
+  assert.equal(evidenceExists(pair, "two-agents"), false);
+});
+
+test("S3/T3(d): ABSENT is a PRINTED line, never a refusal — the one-shot `migrate-llmwiki` case", (t) => {
+  const pair = scratchPair(t);
+  // `migrate-llmwiki` HAS NO ENTRY IN THE PLAN: it ran the migrations and exited, which is a healthy
+  // lane and not a hole. Refusing it would break every certify run of this pair.
+  const fake = fakeContainers(ALL_CURRENT());
+
+  const stamped = guardRun(pair, fake, ["stamps"]);
+  assert.equal(stamped.code, 0, `an absent container must never be a refusal: ${stamped.err}`);
+  assert.equal(stamped.err, "");
+  assert.ok(stamped.out.includes("certify: absent migrate-llmwiki"), stamped.out);
+  assert.match(stamped.out, /no container runs for it/);
+  assert.match(stamped.out, /one-shot service exits after its work/, "the line says WHY there is nothing to compare");
+  assert.deepEqual(fake.recreated, [], "there is nothing to recreate for a service with no container");
+
+  // AND THE SAME IN `record`: the phase that writes the record must not treat it as a refusal either.
+  const recorded = guardRun(pair, fake, ["record", "--scenario-exit", "0"]);
+  assert.equal(recorded.code, 0, recorded.err);
+  assert.ok(recorded.out.includes("certify: absent migrate-llmwiki"), recorded.out);
+  assert.equal(recordAt(pair, "two-agents").verdict, "CERTIFIED");
+});
+
+test("S3/T3(e): `record` — the scenario ALREADY RAN — REFUSES a stale container and NEVER recreates, and no record is written", (t) => {
+  const pair = scratchPair(t);
+  // THE RE-READ WOULD ANSWER A CURRENT CONTAINER, so this case can only pass if the phase refused to
+  // recreate AT ALL: a `record` that recreated would swap the container the scenario measured for one it
+  // never touched, and every other case in this file would still be green.
+  const fake = fakeContainers(
+    ALL_CURRENT({
+      llmwiki: { container: "c-old", image: imageId("a"), after: { container: "c-new", image: imageId("d") } },
+    }),
+  );
+
+  const refused = guardRun(pair, fake, ["record", "--scenario-exit", "0"]);
+  assert.equal(refused.code, 1, refused.out);
+  assert.deepEqual(fake.recreated, [], "`record` must NEVER recreate: the scenario has already run");
+  assert.match(refused.err, /refusing to certify a container that runs other bytes/);
+  assert.match(refused.err, /does NOT recreate/, "the sentence says which phase it is and why it stops");
+  assert.match(refused.err, /the scenario has already run/);
+  assert.ok(refused.err.includes("c-old"), `the container: ${refused.err}`);
+  assert.ok(refused.err.includes(`id=${imageId("d")}`), `the stamped id: ${refused.err}`);
+  assert.equal(evidenceExists(pair, "two-agents"), false, "a stale container writes NO record");
+});
+
+// ---------------------------------------------------------------------------------------
+// S3/T3 — the independent verifier's probes, each pinning ONE thing a green can hide
+//
+// These are green on first run: every one of them pins behaviour this unit already ships, so there
+// is no honest RED to stage for them. The two that pin an ORDER rather than a sentence (v6 and the
+// `not measured` line) are proven LOAD-BEARING by mutation instead, and the mutation is recorded in
+// the task document's T3 evidence.
+// ---------------------------------------------------------------------------------------
+
+/** The line kinds the container guard prints, one per service it looked at. */
+const CONTAINER_LINE = /^certify: (current|absent|recreated|not measured) /;
+
+/** The service name a container line is about — the token right after the line's own kind. */
+const containerLines = (output) => output.split("\n").filter((line) => CONTAINER_LINE.test(line));
+
+const serviceOfContainerLine = (line) => line.replace(CONTAINER_LINE, "").split(" ")[0];
+
+test("S3/T3(v1): every BUILD service gets exactly ONE container line and a PULLED service gets NONE — four lines, and `db-llmwiki` absent", (t) => {
+  const pair = scratchPair(t);
+  const fake = fakeContainers(ALL_CURRENT());
+
+  const stamped = guardRun(pair, fake, ["stamps"]);
+  assert.equal(stamped.code, 0, stamped.err);
+
+  const lines = containerLines(stamped.out);
+  assert.equal(lines.length, 4, `one line per BUILD service and not one more: ${stamped.out}`);
+  assert.deepEqual(
+    lines.map(serviceOfContainerLine).sort(),
+    ["llmwiki", "migrate-llmwiki", "server", "web"],
+    "this pair's four building services, each named once",
+  );
+  // THE PULLED SERVICE IS OUT OF REACH BY CONSTRUCTION: `pgvector/pgvector` never moves with the tree,
+  // so there is nothing to compare and nothing to say — a line about it would be a measurement nobody
+  // could act on, and its absence is what proves the `build` filter is what selects.
+  assert.equal(stamped.out.includes("db-llmwiki"), false, `a pulled service has no container line at all: ${stamped.out}`);
+});
+
+test("S3/T3(v2): the `recreated` line names BOTH ids and BOTH containers — the re-read is a REAL second read", (t) => {
+  const pair = scratchPair(t);
+  const fake = fakeContainers(
+    ALL_CURRENT({
+      llmwiki: { container: "c-old", image: imageId("a"), after: { container: "c-new", image: imageId("d") } },
+    }),
+  );
+
+  const stamped = guardRun(pair, fake, ["stamps"]);
+  assert.equal(stamped.code, 0, `${stamped.err}${stamped.out}`);
+
+  const lines = stamped.out.split("\n").filter((line) => line.startsWith("certify: recreated "));
+  assert.equal(lines.length, 1, `exactly one line reports the recreation: ${stamped.out}`);
+  for (const part of ["llmwiki", "c-old", imageId("a"), "c-new", imageId("d")]) {
+    assert.ok(lines[0].includes(part), `the line names ${part}: ${lines[0]}`);
+  }
+  // A LINE THAT NAMED ONE CONTAINER COULD BE PRINTED WITHOUT EVER READING AGAIN: the second container
+  // is an answer only a real re-read can give, and the fake changed what the service answers.
+  assert.notEqual(fake.containerOf("llmwiki"), "c-old", "the service answers the NEW container once it was recreated");
+  assert.equal(fake.runningImage("c-new"), imageId("d"), "and the new container runs the image this run stamped");
+});
+
+test("S3/T3(v3): STILL stale after the recreate REFUSES with component, container id, stamped TAG and stamped ID, suppresses the green sentence, and writes NO record", (t) => {
+  const pair = scratchPair(t);
+  const fake = fakeContainers(
+    ALL_CURRENT({
+      llmwiki: { container: "c-old", image: imageId("a"), after: { container: "c-still", image: imageId("a") } },
+    }),
+  );
+
+  const stamped = guardRun(pair, fake, ["stamps"]);
+  assert.equal(stamped.code, 1, `a re-read that did not fix the container is a refusal: ${stamped.out}`);
+  assert.deepEqual(fake.recreated, ["llmwiki"], "the guard DID recreate, so the refusal is about the re-read and not about skipping the act");
+  for (const part of ["backend", "c-old", `testenv/llmwiki:${OWN_TAG_BACKEND}`, `id=${imageId("d")}`, imageId("a")]) {
+    assert.ok(stamped.err.includes(part), `the refusal names ${part}: ${stamped.err}`);
+  }
+  // THE GREEN SENTENCE IS THE THING THAT MUST BE SUPPRESSED: it is the sentence a run prints when the
+  // phase PROVED the containers, and printing it beside a refusal would be the claim the refusal denies.
+  assert.equal(
+    stamped.out.includes("every declared component's image carries the stamp of the bytes this phase resolved"),
+    false,
+    `a refusal suppresses the green sentence: ${stamped.out}`,
+  );
+
+  // AND NO RECORD, IN EITHER PHASE: the state the refusal named is still the state `record` meets.
+  const recorded = guardRun(pair, fake, ["record", "--scenario-exit", "0"]);
+  assert.equal(recorded.code, 1, `the record phase meets the same stale container: ${recorded.out}`);
+  assert.equal(evidenceExists(pair, "two-agents"), false, "no record describes the stale container this run refused");
+});
+
+test("S3/T3(v4): `absent` is a LINE in BOTH phases, never a refusal, nothing is recreated, and the record is still written", (t) => {
+  const pair = scratchPair(t);
+  const fake = fakeContainers(ALL_CURRENT());
+
+  const stamped = guardRun(pair, fake, ["stamps"]);
+  assert.equal(stamped.code, 0, `an absent container is correct, not a hole: ${stamped.err}`);
+  assert.equal(stamped.err, "", "nothing is refused, so nothing is written on stderr");
+  assert.match(stamped.out, /^certify: absent migrate-llmwiki — no container runs for it/m, stamped.out);
+
+  const recorded = guardRun(pair, fake, ["record", "--scenario-exit", "0"]);
+  assert.equal(recorded.code, 0, `the phase that writes the record must not treat it as a refusal either: ${recorded.err}`);
+  assert.equal(recorded.err, "");
+  assert.match(recorded.out, /^certify: absent migrate-llmwiki — no container runs for it/m, recorded.out);
+  assert.deepEqual(fake.recreated, [], "a service with no container has nothing to recreate");
+  assert.equal(recordAt(pair, "two-agents").verdict, "CERTIFIED", "the record is still written");
+});
+
+test("S3/T3(v5): a stale container in `record` writes NO record and recreates NOTHING even when a recreate WOULD fix it", (t) => {
+  const pair = scratchPair(t);
+  // THE RE-READ WOULD ANSWER A CURRENT CONTAINER — the recreate would SUCCEED — so this case can only
+  // pass if `record` refused to recreate at all. `recreated === []` is that assertion.
+  const fake = fakeContainers(
+    ALL_CURRENT({
+      llmwiki: { container: "c-old", image: imageId("a"), after: { container: "c-new", image: imageId("d") } },
+    }),
+  );
+  const listingBefore = readdirSync(pair).sort();
+
+  const refused = guardRun(pair, fake, ["record", "--scenario-exit", "0"]);
+  assert.equal(refused.code, 1, refused.out);
+  assert.deepEqual(fake.recreated, [], "`recreated === []`: the scenario already ran, so nothing may be swapped");
+  assert.match(refused.err, /refusing to certify a container that runs other bytes/);
+  assert.equal(refused.out.includes("certify: current llmwiki"), false, "no green is printed for the container it refused");
+  assert.deepEqual(readdirSync(pair).sort(), listingBefore, "nothing was written into the pair");
+  assert.equal(evidenceExists(pair, "two-agents"), false, "and therefore no record exists");
+});
+
+test("S3/T3(v6): THE ORDER — a STAMP mismatch wins over the container finding in BOTH phases, so no container line prints and nothing is recreated", (t) => {
+  // THE CASE THAT PINS THE GUARD'S POSITION. `stamps` and `record` both run `compareStamps` FIRST and
+  // `proveRunningContainers` after it. Nothing else in this file fails if those two swap places unless
+  // one call presents BOTH findings at once — a stamp that does not match AND a stale container — which
+  // is what this case does, in both phases.
+  const mismatchedStamps = () =>
+    GUARD_STAMPS().map((entry) => (entry.component === "backend" ? { ...entry, head: "0".repeat(40) } : entry));
+
+  for (const argv of [["stamps"], ["record", "--scenario-exit", "0"]]) {
+    const pair = scratchPair(t);
+    // THE CONTAINER IS STALE AND A RECREATE WOULD FIX IT, so a guard that ran first would happily
+    // recreate, print its line, and let the run continue to the stamp refusal — which is the defect.
+    const fake = fakeContainers(
+      ALL_CURRENT({
+        llmwiki: { container: "c-old", image: imageId("a"), after: { container: "c-new", image: imageId("d") } },
+      }),
+    );
+
+    const result = guardRun(pair, fake, argv, { stamps: mismatchedStamps });
+    assert.equal(result.code, 1, `${argv[0]} must refuse a stamp that is not these bytes: ${result.out}`);
+    assert.match(result.err, /cannot prove this image came from these bytes/, `the stamp sentence is the one that wins: ${result.err}`);
+    assert.equal(
+      result.err.includes("refusing to certify a container that runs other bytes"),
+      false,
+      `the container finding is NOT reached: ${result.err}`,
+    );
+    assert.deepEqual(containerLines(result.out), [], `no container line is printed when the stamp already refused: ${result.out}`);
+    assert.deepEqual(fake.recreated, [], "nothing is recreated for an image that is not the bytes this run resolved");
+    assert.equal(evidenceExists(pair, "two-agents"), false, "and nothing is written");
+  }
+});
+
+test("S3/T3(f): a build service whose rendered ref carries no stamp of this run is a `not measured` LINE, never a refusal", (t) => {
+  // THE FOURTH LINE KIND. The guard compares a running container against the image THIS RUN stamped,
+  // and a service can declare a `build` whose rendered ref no stamp of this run names — then there is
+  // nothing to compare against, and the honest answer is a printed measurement, not a second, differently
+  // worded refusal: `compareStamps` is what refuses a declared COMPONENT, and this is not one.
+  const pair = scratchPair(t);
+  const fake = fakeContainers(ALL_CURRENT());
+  const unstamped = () => ({
+    services: {
+      ...MODEL().services,
+      extra: { build: "./extra", image: `testenv/extra:${OWN_STALE_TAG}` },
+    },
+  });
+
+  const stamped = guardRun(pair, fake, ["stamps"], { model: unstamped });
+  assert.equal(stamped.code, 0, `a service nobody stamped is not a refusal here: ${stamped.err}`);
+  assert.equal(stamped.err, "", "nothing is refused, so nothing is written on stderr");
+
+  const lines = stamped.out.split("\n").filter((line) => line.startsWith("certify: not measured "));
+  assert.equal(lines.length, 1, `exactly one not measured line: ${stamped.out}`);
+  assert.ok(lines[0].includes("extra"), `it names the service: ${lines[0]}`);
+  assert.ok(lines[0].includes(`testenv/extra:${OWN_STALE_TAG}`), `and the ref no stamp of this run names: ${lines[0]}`);
+  assert.equal(lines[0].includes("refusing"), false, "the line is a measurement, never a refusal");
+  assert.deepEqual(fake.recreated, [], "a service that was not measured is not recreated either");
+  assert.match(
+    stamped.out,
+    /every declared component's image carries the stamp of the bytes this phase resolved/,
+    "the phase still certifies every component it DID measure",
+  );
 });
