@@ -187,15 +187,19 @@ up: repos
 	@# THE STACK API DOCUMENT IS THE PAIR'S, so WHERE it is comes from the descriptor: `pack.yaml`
 	@# declares it for the `stack-api` role and `scripts/pack-path.mjs --shell` prints the block this
 	@# recipe `eval`s. The assignment is CHECKED rather than bare, because `eval` of an empty string
-	@# SUCCEEDS: a descriptor that cannot answer aborts the recipe with its own sentence and exit 1. WHICH
-	@# service the Stack is seeded into is the pair's too: `scripts/pair.mjs --shell` emits the frontend
-	@# component's declared `service`, so the recipe spells no container name.
-	@pair_vocabulary="$$(node $(CURDIR)/scripts/pair.mjs --shell)" || { echo "up: the pair's vocabulary cannot be read from repositories/manifest.yaml; nothing may proceed" >&2; exit 1; }; \
-		eval "$${pair_vocabulary}"; \
-		pair_paths="$$(node $(CURDIR)/scripts/pack-path.mjs --shell)" || { echo "up: the pair descriptor cannot answer; nothing may proceed" >&2; exit 1; }; \
+	@# SUCCEEDS: a descriptor that cannot answer aborts the recipe with its own sentence and exit 1.
+	@# SEEDING IS AN HTTP CALL FROM THE HOST against the backend's Stack API, at the run's published
+	@# loopback port (`127.0.0.1:${RUN_BACKEND_PORT}`): no `compose exec`, no `node` required inside any
+	@# container, and no frontend service needed. Only STDOUT is captured into STACK_ID — the script's
+	@# stderr passes through so the operator sees the HTTP response it names. A non-zero exit, an empty
+	@# STACK_ID or one bearing whitespace FAILS here, names what it got, and NEVER writes stack-id.txt;
+	@# the file is written only after both guards pass.
+	@pair_paths="$$(node $(CURDIR)/scripts/pack-path.mjs --shell)" || { echo "up: the pair descriptor cannot answer; nothing may proceed" >&2; exit 1; }; \
 		eval "$${pair_paths}"; \
-		STACK_ID="$$($(COMPOSE) exec -T -e "STACK_API_DECLARATION=$$(cat "$${PAIR_PATH_STACK_API}")" "$${PAIR_FRONTEND_SERVICE}" node --input-type=module < scripts/seed-stack.mjs)"; \
-		if [ -z "$${STACK_ID}" ]; then echo "error: could not provision the Stack" >&2; exit 1; fi; \
+		STACK_ID="$$(STACK_API_DECLARATION="$$(cat "$${PAIR_PATH_STACK_API}")" INGEST_API_BASE_URL="http://127.0.0.1:$${RUN_BACKEND_PORT}" node scripts/seed-stack.mjs)"; \
+		seed_code=$$?; \
+		if [ "$${seed_code}" -ne 0 ]; then echo "up: seeding the Stack failed: seed-stack exited $${seed_code}; leaving $(RUN_ARTIFACTS_PATH)/stack-id.txt unchanged" >&2; exit 1; fi; \
+		case "$${STACK_ID}" in ""|*[[:space:]]*) echo "up: seed-stack answered an unusable Stack id (got: '$${STACK_ID}'); leaving $(RUN_ARTIFACTS_PATH)/stack-id.txt unchanged" >&2; exit 1;; esac; \
 		printf '%s\n' "$${STACK_ID}" > $(RUN_ARTIFACTS_PATH)/stack-id.txt; \
 		echo "up: Stack $${STACK_ID} (seeded or already present) in $(RUN_ARTIFACTS_PATH)/stack-id.txt"
 	@echo "up: OPEN target — AKS_API_KEY is empty; the graph and MCP routes need no key"

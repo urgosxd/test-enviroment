@@ -25,23 +25,32 @@
  * there beside the MCP snapshot) — read by the ONE parser below; the lane library imports that parser.
  * Nothing was redesigned: every value declared there is what the two call sites did before the move.
  *
- * ## How the declaration reaches the CONTAINER
+ * ## How the declaration reaches the HOST program
  *
- * This program runs INSIDE the `server` container, where the pair's tree is not necessarily mounted, so
- * the caller SENDS it: ONE variable, `STACK_API_DECLARATION`, whose VALUE IS THE DOCUMENT'S BYTES. The
- * container then validates the same bytes with the same parser — there is no host-side mode and no
- * second parser, and no value is taken on trust: an unset, empty or malformed variable is exit **2**
- * with NOTHING started, because a request built from a route this reader invented would be a Stack
- * nobody declared, discovered only as a red case somewhere else.
+ * This program runs on the HOST (`node scripts/seed-stack.mjs`) and talks HTTP to the backend's Stack
+ * API at `INGEST_API_BASE_URL` — the host-reachable published loopback port the run derived. It used to
+ * run INSIDE the frontend container through `docker compose exec … node --input-type=module`, which
+ * assumed `node` exists in that container (an nginx-on-80 frontend has none) and forced the caller to
+ * capture stderr into the Stack id. Seeding needs no container: it is one HTTP call.
+ *
+ * The caller still SENDS the declaration as ONE variable, `STACK_API_DECLARATION`, whose VALUE IS THE
+ * DOCUMENT'S BYTES — because the pair's tree is not necessarily mounted where a consumer runs and
+ * because both readers must see the same bytes. The program validates them with the same parser — one
+ * parser, no second reader — and no value is taken on trust: an unset, empty or malformed variable is
+ * exit **2** with NOTHING started, because a request built from a route this reader invented would be a
+ * Stack nobody declared, discovered only as a red case somewhere else.
  *
  *   eval "$(node scripts/pack-path.mjs --shell)"
- *   docker compose ... exec -T -e STACK_API_DECLARATION="$(cat "${PAIR_PATH_STACK_API}")" server \
- *     node --input-type=module < scripts/seed-stack.mjs
+ *   STACK_API_DECLARATION="$(cat "${PAIR_PATH_STACK_API}")" \
+ *     INGEST_API_BASE_URL="http://127.0.0.1:${RUN_BACKEND_PORT}" \
+ *     node scripts/seed-stack.mjs
  *
  * Order of the two checks, and why: the declaration first (2, nothing started), then
  * `INGEST_API_BASE_URL` (1, the existing refusal), then the request.
  *
- * Output: the Stack id alone on the last stdout line, so a shell can capture it.
+ * Output: the Stack id alone on stdout (one token), so a shell can capture stdout and let stderr reach
+ * the operator. Every failure goes to stderr and NAMES THE RESPONSE it got — status and body, never an
+ * id — and exits 1 (backend or network failure) or 2 (declaration refused).
  */
 
 import { existsSync, readFileSync } from "node:fs";
@@ -67,16 +76,14 @@ const DEFAULT_IO = { out: process.stdout, err: process.stderr };
  *   1. it was a LITERAL of the pair's layout, so the day the pair moved the contracts into
  *      `pairs/<name>/` (T4) it kept naming a file nobody ships, and the only reader that noticed was
  *      an `ENOENT` from `readFileSync` inside {@link loadStackApi};
- *   2. and it CANNOT be replaced by the descriptor's door in place, because of how this program
- *      travels: `docker compose exec -T server node --input-type=module < scripts/seed-stack.mjs`
- *      feeds the SOURCE on stdin, so the module's resolution base is the container's working
- *      directory, and ANY relative import is unresolvable there — `import "./pack.mjs"` fails with
- *      `ERR_MODULE_NOT_FOUND` before a single line of this program runs.
+ *   2. and it is not this module's to guess at all: WHERE the pair's document lives is the pair
+ *      descriptor's answer for the `stack-api` role, and it is the CALLER'S job to resolve it (`the
+ *      host caller resolves it with `scripts/pack-path.mjs --shell`; `scenarios/lib/lane.mjs` asks
+ *      `scripts/pack.mjs` directly) and pass it as an ARGUMENT. The program still accepts the old
+ *      stdin/[eval] entry shape for compatibility, and that shape has no relative-import base of its
+ *      own — so a path taken on trust here would be a guess at a location this program cannot know.
  *
- * So the resolution happens on the HOST, where the repository is, and it travels as an ARGUMENT — the
- * same shape the document itself already travels in (`STACK_API_DECLARATION`, whose value is the
- * bytes, precisely because "contracts/ is not necessarily mounted"). A missing argument is a REFUSAL
- * that names the role, never a guess at a location this program cannot know.
+ * A missing argument is a REFUSAL that names the role, never a guess at a location.
  */
 
 /** A refusal that starts `path:line: `, so a reader can open the line it names. */
@@ -187,8 +194,9 @@ function statusField(part, partName, field, source, text, at) {
  *
  * `text` is the document's CONTENTS, so this is a pure reader with no filesystem of its own: a rule
  * case hands it a string and observes the refusal, and {@link loadStackApi} is the only caller that
- * touches a disk. The container run calls it on `STACK_API_DECLARATION`'s value, which is exactly
- * what `loadStackApi` read on the host — one parser, the same bytes, both sides.
+ * touches a disk. The program calls it on `STACK_API_DECLARATION`'s value, which is exactly what
+ * `loadStackApi` read from the descriptor's `stack-api` role — one parser, the same bytes, both
+ * sides.
  *
  * Every refusal opens with `source:line: ` and names the field, because a reader has to be able to
  * open the line and know what to fix; none of them falls back to a default.
@@ -280,7 +288,7 @@ export function loadStackApi(file) {
   const supplied = file === undefined || file === null ? "" : String(file).trim();
   if (supplied === "") {
     throw new Error(
-      "loadStackApi: no declaration was supplied. WHERE the Stack API document lives is the pair descriptor's answer for the `stack-api` role (printed by `scripts/pack-path.mjs --shell` as PAIR_PATH_STACK_API), and this program runs from STDIN inside the container, where a relative import cannot reach the repository — so the HOST caller resolves the path and passes it. Nothing was started.",
+      "loadStackApi: no declaration was supplied. WHERE the Stack API document lives is the pair descriptor's answer for the `stack-api` role (printed by `scripts/pack-path.mjs --shell` as PAIR_PATH_STACK_API), so the caller resolves the path and passes it; this module never invents a location. Nothing was started.",
     );
   }
   const resolved = file instanceof URL ? fileURLToPath(file) : path.resolve(supplied);
@@ -299,14 +307,26 @@ export function loadStackApi(file) {
 /** A backend answer that is not a Stack. Reported as a message; the program exits 1 on it. */
 class SeedFailure extends Error {}
 
-/** One JSON request against the backend. */
+/** The response body, bounded, so every refusal NAMES what the backend actually said. */
+function quoteBody(text) {
+  const raw = String(text ?? "");
+  return raw.length === 0 ? "(empty body)" : raw.slice(0, 300);
+}
+
+/** One JSON request against the backend. A network error names the URL and the message. */
 async function call(baseUrl, method, route, body) {
-  const response = await fetch(`${baseUrl}${route}`, {
-    method,
-    ...(body === undefined
-      ? {}
-      : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
-  });
+  const url = `${baseUrl}${route}`;
+  let response;
+  try {
+    response = await fetch(url, {
+      method,
+      ...(body === undefined
+        ? {}
+        : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
+    });
+  } catch (error) {
+    throw new SeedFailure(`seed-stack: request to ${url} failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
   const text = await response.text();
   let parsed;
   try {
@@ -325,39 +345,91 @@ async function call(baseUrl, method, route, body) {
  * @param {{out: object, err: object}} io
  * @returns {Promise<string>} the Stack id, as the declared `id_field` names it.
  */
+/** The declared id, validated as ONE non-empty scalar token, or a refusal naming the response. */
+function requireId(stack, response, what, api) {
+  const value = stack?.[api.create.id_field];
+  const scalar = typeof value === "number" && Number.isFinite(value);
+  const token = typeof value === "string" && value.trim() !== "" && !/\s/.test(value);
+  if (!scalar && !token) {
+    const defect =
+      value === undefined
+        ? `missing '${api.create.id_field}'`
+        : `invalid '${api.create.id_field}' (got ${JSON.stringify(value)})`;
+    throw new SeedFailure(
+      `seed-stack: ${what} answered HTTP ${response.status} with ${defect} — the declared id_field is ${value === undefined ? "absent from the body" : "not a single non-empty scalar"}: ${quoteBody(response.text)}`,
+    );
+  }
+  return String(value);
+}
+
 async function seed(api, settings, io) {
   const { baseUrl, domain, name } = settings;
 
-  const findExisting = async () => {
+  /** The listing, with every failure named by its status and body. */
+  const listStacks = async () => {
     const listed = await call(baseUrl, api.list.method, api.list.path);
-    if (listed.status !== api.list.ok_status || !Array.isArray(listed.parsed)) {
-      throw new SeedFailure(`cannot read ${api.list.path}: HTTP ${listed.status} ${listed.text.slice(0, 300)}`);
+    const what = `list ${api.list.method} ${api.list.path}`;
+    if (listed.status !== api.list.ok_status) {
+      throw new SeedFailure(`seed-stack: ${what} failed: HTTP ${listed.status} ${quoteBody(listed.text)}`);
     }
-    return listed.parsed.find((stack) => stack?.[api.list.domain_field] === domain);
+    if (listed.parsed === undefined) {
+      throw new SeedFailure(`seed-stack: ${what} answered HTTP ${listed.status} with a non-JSON body: ${quoteBody(listed.text)}`);
+    }
+    if (!Array.isArray(listed.parsed)) {
+      throw new SeedFailure(
+        `seed-stack: ${what} answered HTTP ${listed.status} with a JSON body that is not an array: ${quoteBody(listed.text)}`,
+      );
+    }
+    return listed;
   };
 
-  let stack = await findExisting();
-  if (stack === undefined) {
+  const findExisting = async () => {
+    const listed = await listStacks();
+    return { listed, stack: listed.parsed.find((entry) => entry?.[api.list.domain_field] === domain) };
+  };
+
+  const found = await findExisting();
+  if (found.stack === undefined) {
     const body = { [api.create.body.name_field]: name, [api.create.body.domain_field]: domain };
     const created = await call(baseUrl, api.create.method, api.create.path, body);
-    if (created.status === api.create.ok_status && created.parsed?.[api.create.id_field]) {
-      stack = created.parsed;
-      io.err.write(`seed-stack: created "${domain}" as ${stack[api.create.id_field]}\n`);
-    } else if (created.status === api.create.conflict_status) {
-      // Raced, or a previous run left it behind: the listing is the authority.
-      stack = await findExisting();
-      if (stack === undefined) {
-        throw new SeedFailure(`seed-stack: ${api.create.conflict_status} for "${domain}" but the listing does not show it`);
+    const createWhat = `create ${api.create.method} ${api.create.path}`;
+    if (created.status === api.create.ok_status) {
+      if (created.parsed === undefined) {
+        throw new SeedFailure(
+          `seed-stack: ${createWhat} answered HTTP ${created.status} with a non-JSON body: ${quoteBody(created.text)}`,
+        );
       }
-      io.err.write(`seed-stack: "${domain}" already existed as ${stack[api.create.id_field]}\n`);
-    } else {
-      throw new SeedFailure(`seed-stack: create failed HTTP ${created.status} ${created.text.slice(0, 300)}`);
+      const id = requireId(created.parsed, created, createWhat, api);
+      io.err.write(`seed-stack: created "${domain}" as ${id}\n`);
+      return id;
     }
-  } else {
-    io.err.write(`seed-stack: "${domain}" already exists as ${stack[api.create.id_field]}\n`);
+    if (created.status === api.create.conflict_status) {
+      // Raced, or a previous run left it behind: the listing is the authority. When the re-list ITSELF
+      // fails, the refusal names BOTH responses — the conflict that sent us here and the listing's
+      // failure — because the conflict alone does not say why the domain could not be resolved.
+      const conflictClaim = `${createWhat} answered the declared conflict HTTP ${created.status} for "${domain}" (${quoteBody(created.text)})`;
+      let relisted;
+      try {
+        relisted = await findExisting();
+      } catch (error) {
+        const listFailure = error instanceof Error ? error.message : String(error);
+        throw new SeedFailure(`seed-stack: ${conflictClaim}, and the re-list failed: ${listFailure}`);
+      }
+      if (relisted.stack === undefined) {
+        throw new SeedFailure(
+          `seed-stack: ${conflictClaim}, and the listing ${api.list.method} ${api.list.path} does not show it: HTTP ${relisted.listed.status} ${quoteBody(relisted.listed.text)}`,
+        );
+      }
+      const id = requireId(relisted.stack, relisted.listed, `list ${api.list.method} ${api.list.path}`, api);
+      io.err.write(`seed-stack: "${domain}" already existed as ${id}\n`);
+      return id;
+    }
+    throw new SeedFailure(`seed-stack: ${createWhat} failed: HTTP ${created.status} ${quoteBody(created.text)}`);
   }
 
-  return String(stack[api.create.id_field]);
+  const id = requireId(found.stack, found.listed, `list ${api.list.method} ${api.list.path}`, api);
+  io.err.write(`seed-stack: "${domain}" already exists as ${id}\n`);
+  return id;
 }
 
 /**
@@ -377,7 +449,7 @@ export async function main(argv = [], io = DEFAULT_IO, options = {}) {
   const declaration = options.declaration ?? env.STACK_API_DECLARATION ?? "";
   if (declaration.trim() === "") {
     io.err.write(
-      "seed-stack: REFUSING to start: STACK_API_DECLARATION is not set or is empty. The route this program calls is the pair's declaration (the `stack-api` role of the pair descriptor, whose path the host prints as PAIR_PATH_STACK_API) and the container receives it as THAT variable's value, so the caller must send it: nothing was started.\n",
+      "seed-stack: REFUSING to start: STACK_API_DECLARATION is not set or is empty. The route this program calls is the pair's declaration (the `stack-api` role of the pair descriptor, whose path the host prints as PAIR_PATH_STACK_API) and the host caller passes it as THAT variable's value, so the caller must send it: nothing was started.\n",
     );
     return 2;
   }
@@ -415,12 +487,12 @@ export async function main(argv = [], io = DEFAULT_IO, options = {}) {
  *   `node --input-type=module < scripts/seed-stack.mjs`  the module arrives on STDIN and
  *                                                        `process.argv[1]` is UNDEFINED
  *
- * The SECOND is how the one call site feeds this program to the `server` container: the
- * `Makefile`'s `up` recipe. Node names an eval'd module `[eval1]`, which is the only marker it
- * gives; without that
- * arm the container run would import this module, start nothing and exit 0 with an EMPTY stack id — a
- * silent no-op, worse than any refusal. Importing the module (the lane library) matches neither shape
- * and therefore does nothing.
+ * The SECOND is the legacy stdin shape (`node --input-type=module < scripts/seed-stack.mjs`), kept for
+ * compatibility with a caller that still feeds the source on stdin: node names an eval'd module
+ * `[eval1]`, which is the only marker it gives; without that arm such a run would import this module,
+ * start nothing and exit 0 with an EMPTY stack id — a silent no-op, worse than any refusal. The `up`
+ * recipe now runs `node scripts/seed-stack.mjs` on the host, which matches the FIRST shape. Importing
+ * the module (the lane library) matches neither shape and therefore does nothing.
  */
 function invokedAsProgram() {
   const argv1 = process.argv[1];
