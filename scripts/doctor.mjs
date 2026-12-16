@@ -67,7 +67,11 @@
  * does not declare, naming BOTH sides, and PASSES naming any lane service the render says declares no
  * `healthcheck` and any rendered service outside the lane; and the SAME model goes to
  * `scripts/run-profile.mjs`'s own `profile`/`verifyModel`, so `model-profile` FAILS when the model is not
- * the derivation for this run id, listing each failing subject.
+ * the derivation for this run id, listing each failing subject — and is NOT MEASURED, with the
+ * derivation's sentence, when a service's port mapping is unusable, because the container port those
+ * subjects compare against is a fact of the render itself. The `render` check is NOT MEASURED too when
+ * the compose door refuses with that same sentence (`compose: NOT MEASURED: …`), while it stays a FAIL
+ * for any other render failure.
  *
  * ## One computation, two renderings
  *
@@ -107,8 +111,10 @@ import { deriveUpPlan } from "./lane-services.mjs";
 import { load as loadPack } from "./pack.mjs";
 import { pairView, parseManifest } from "./pair.mjs";
 // THE MODEL GATE IS `scripts/run-profile.mjs`'s OWN: `profile` derives this run's values and `verifyModel`
-// compares the rendered model against them; nothing here re-implements a single comparison.
-import { profile, verifyModel } from "./run-profile.mjs";
+// compares the rendered model against them; nothing here re-implements a single comparison. The
+// container ports those comparisons use are derived from the SAME rendered model, so a service whose
+// port mapping is unusable leaves them NOT MEASURED with the derivation's own sentence — never FAIL.
+import { COMPOSE_NOT_MEASURED_PREFIX, profile, verifyModel } from "./run-profile.mjs";
 import { parseYamlLite } from "./yaml-lite.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -800,17 +806,33 @@ export function diagnose(input, io, lines = []) {
     if (rendered?.error) {
       add("runtime", "render", NOT_MEASURED, "render", `the compose door ${door} could not be run (${firstLine(rendered.error.message)}), so the model was NOT rendered`);
     } else if ((rendered?.status ?? 1) !== 0) {
-      const quoted = String(rendered?.stderr ?? "")
+      const stderrLines = String(rendered?.stderr ?? "")
         .split("\n")
-        .filter((line) => line.trim() !== "")
-        .slice(0, RENDER_STDERR_LINES);
-      add(
-        "runtime",
-        "render",
-        FAIL,
-        "render",
-        `docker compose config -q exited ${rendered?.status} through ${door} with ${RENDER_ONLY_ENV}=1: ${quoted.length === 0 ? "no stderr" : quoted.join(" | ")}`,
-      );
+        .map((line) => line.trim())
+        .filter((line) => line !== "");
+      const quoted = stderrLines.slice(0, RENDER_STDERR_LINES);
+      // THE WHOLE stderr is searched, not only the quoted head: a docker warning before the refusal must
+      // not hide the derivation's own sentence.
+      const notMeasuredLine = stderrLines.find((line) => line.startsWith(COMPOSE_NOT_MEASURED_PREFIX));
+      if (notMeasuredLine !== undefined) {
+        // THE DOOR'S OWN NOT MEASURED REFUSAL: a container port nobody could derive is not a broken
+        // pair, so this check reports the derivation's sentence instead of a FAIL.
+        add(
+          "runtime",
+          "render",
+          NOT_MEASURED,
+          "render",
+          `docker compose config -q through ${door} with ${RENDER_ONLY_ENV}=1 refused as NOT MEASURED: ${notMeasuredLine.slice(COMPOSE_NOT_MEASURED_PREFIX.length)}`,
+        );
+      } else {
+        add(
+          "runtime",
+          "render",
+          FAIL,
+          "render",
+          `docker compose config -q exited ${rendered?.status} through ${door} with ${RENDER_ONLY_ENV}=1: ${quoted.length === 0 ? "no stderr" : quoted.join(" | ")}`,
+        );
+      }
     } else {
       add("runtime", "render", PASS, "render", `docker compose config -q rendered the resolved model through ${door} with ${RENDER_ONLY_ENV}=1, and that mode creates no host state`);
     }
@@ -967,22 +989,30 @@ export function diagnose(input, io, lines = []) {
       );
     }
     if (derived !== null) {
-      const problems = verifyModel(renderedModel, derived, view);
-      if (problems.length === 0) {
-        add(
-          "runtime",
-          "model-profile",
-          PASS,
-          profileSubject,
-          `docker compose config --format json rendered the model through ${composeDoor} with ${RENDER_ONLY_ENV}=1 and it IS the derivation for RUN_ID=${derived.RUN_ID} (project ${derived.RUN_PROJECT}, subnet ${derived.RUN_SUBNET}, ports ${derived.RUN_BACKEND_PORT}/${derived.RUN_WEB_PORT}, databases ${derived.RUN_BACKEND_DB}/${derived.RUN_FRONTEND_DB}/${derived.RUN_SUITE_DB}), verified through scripts/run-profile.mjs's own verifyModel`,
-        );
-      } else {
+      const { problems, notMeasured } = verifyModel(renderedModel, derived, view);
+      if (problems.length > 0) {
         add(
           "runtime",
           "model-profile",
           FAIL,
           profileSubject,
           `docker compose config --format json rendered the model through ${composeDoor} with ${RENDER_ONLY_ENV}=1 and it does NOT come from the derivation for RUN_ID=${derived.RUN_ID}: ${problems.length} failing subject(s) — ${problems.join("; ")}`,
+        );
+      } else if (notMeasured.length > 0) {
+        add(
+          "runtime",
+          "model-profile",
+          NOT_MEASURED,
+          profileSubject,
+          `docker compose config --format json rendered the model through ${composeDoor} with ${RENDER_ONLY_ENV}=1, but the container port could not be derived from it, so the port-dependent subjects were NOT measured: ${notMeasured.join("; ")}`,
+        );
+      } else {
+        add(
+          "runtime",
+          "model-profile",
+          PASS,
+          profileSubject,
+          `docker compose config --format json rendered the model through ${composeDoor} with ${RENDER_ONLY_ENV}=1 and it IS the derivation for RUN_ID=${derived.RUN_ID} (project ${derived.RUN_PROJECT}, subnet ${derived.RUN_SUBNET}, ports ${derived.RUN_BACKEND_PORT}/${derived.RUN_WEB_PORT}, databases ${derived.RUN_BACKEND_DB}/${derived.RUN_FRONTEND_DB}/${derived.RUN_SUITE_DB}), verified through scripts/run-profile.mjs's own verifyModel`,
         );
       }
     }

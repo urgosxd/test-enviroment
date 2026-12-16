@@ -120,7 +120,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { loadStackApi } from "../../scripts/seed-stack.mjs";
 import { resolvePairPath, resolvePairRoot } from "../../scripts/pack.mjs";
 import { pairView } from "../../scripts/pair.mjs";
-import { BACKEND_CONTAINER_PORT, profile, REPO_ROOT } from "../../scripts/run-profile.mjs";
+import { COMPOSE_NOT_MEASURED_PREFIX, deriveContainerPorts, profile, REPO_ROOT } from "../../scripts/run-profile.mjs";
 
 /** The suffix that makes a file under the pair's `scenarios/` a case file rather than a document. */
 export const CASE_SUFFIX = ".test.mjs";
@@ -274,6 +274,77 @@ export function caseNames(directory = caseDirectory()) {
 // ---------------------------------------------------------------------------------------
 
 /**
+ * The container ports of one run, DERIVED from the pair's rendered model.
+ *
+ * The lane needs a container port for one thing — the `Host` header the backend's origin policy
+ * accepts — and a container port is a fact of the pair's rendered model, never a constant of this
+ * core: one pair's frontend listens on 80 and another's on 8080. So the model is rendered through the
+ * ONE compose door (`scripts/compose.sh config --format json`, with `TESTENV_COMPOSE_RENDER_ONLY=1` so
+ * nothing is written), and the SAME derivation `scripts/run-profile.mjs` exports is applied to it.
+ *
+ * One render per process per run: the answer is CACHED, because every `http()` call resolves the
+ * endpoints and a render per request would be a compose invocation per request.
+ *
+ * A mapping nobody could derive is a REFUSAL carrying the derivation's own sentence — never a default
+ * port — so a lane pointed at an underivable mapping measures nothing instead of presenting a port no
+ * pair declared.
+ *
+ * @param {Record<string, string|number>} values - the run's profile
+ * @param {object} pair - the pair's vocabulary
+ * @param {NodeJS.ProcessEnv} env
+ * @returns {{backendTarget: number, frontendTarget: number}}
+ */
+const RENDERED_PORTS_BY_RUN = new Map();
+function containerPortsOf(values, pair, env) {
+  const key = `${values.RUN_ID}\u0000${values.RUN_PROJECT}`;
+  const cached = RENDERED_PORTS_BY_RUN.get(key);
+  if (cached !== undefined) return cached;
+  const door = path.join(REPO_ROOT, "scripts", "compose.sh");
+  const rendered = spawnSync(door, ["config", "--format", "json"], {
+    cwd: REPO_ROOT,
+    encoding: "utf8",
+    env: { ...env, TESTENV_COMPOSE_RENDER_ONLY: "1" },
+  });
+  if (rendered.error !== undefined) {
+    throw new LaneRefusal(
+      `the container ports could not be derived: ${door} could not be run (${rendered.error.message}). Nothing was started`,
+    );
+  }
+  if ((rendered.status ?? 1) !== 0) {
+    const sentence = String(rendered.stderr ?? "")
+      .split("\n")
+      .map((line) => line.trim())
+      .find((line) => line.startsWith(COMPOSE_NOT_MEASURED_PREFIX));
+    if (sentence !== undefined) {
+      throw new LaneRefusal(`${sentence.slice(COMPOSE_NOT_MEASURED_PREFIX.length)}. Nothing was started`);
+    }
+    const quoted =
+      String(rendered.stderr ?? "")
+        .trim()
+        .split("\n")
+        .slice(-3)
+        .join(" | ") || "(no stderr)";
+    throw new LaneRefusal(
+      `the container ports could not be derived: docker compose config --format json exited ${rendered.status} through ${door} with TESTENV_COMPOSE_RENDER_ONLY=1 (${quoted}). Nothing was started`,
+    );
+  }
+  let model;
+  try {
+    model = JSON.parse(String(rendered.stdout ?? ""));
+  } catch (error) {
+    throw new LaneRefusal(
+      `the container ports could not be derived: the render through ${door} is not parsable JSON (${error.message}). Nothing was started`,
+    );
+  }
+  const ports = deriveContainerPorts(model, values, pair);
+  if (ports.notMeasured.length > 0) {
+    throw new LaneRefusal(`${ports.notMeasured.join("; ")}. Nothing was started`);
+  }
+  RENDERED_PORTS_BY_RUN.set(key, ports);
+  return ports;
+}
+
+/**
  * The endpoint map for one run identity, derived and never typed.
  *
  * @param {NodeJS.ProcessEnv} [env]
@@ -319,14 +390,16 @@ export function endpoints(env = process.env) {
         `the manifest's backend component declares no service or database_service, so its endpoint cannot be named. Nothing was started`,
       );
     }
+    const containerPorts = containerPortsOf(values, pair, env);
     map.backend = {
       // The published loopback ports: they are the run's own (`RUN_BACKEND_PORT`), derived from RUN_ID.
       httpUrl: `http://127.0.0.1:${values.RUN_BACKEND_PORT}`,
       mcpUrl: `http://127.0.0.1:${values.RUN_BACKEND_PORT}/mcp`,
       // MEASURED: a foreign Host is 403, the BOUND address is accepted.
       // The MCP route keeps the natural Host — that is the invocation already run against a live
-      // backend — so only the non-MCP surface presents this one.
-      host: `${values.RUN_BACKEND_ADDRESS}:${BACKEND_CONTAINER_PORT}`,
+      // backend — so only the non-MCP surface presents this one, with the container port DERIVED from
+      // the pair's rendered port mapping (the same derivation the base URLs come from).
+      host: `${values.RUN_BACKEND_ADDRESS}:${containerPorts.backendTarget}`,
       service: component.service,
       database: component.databaseService,
       databaseName: values.RUN_BACKEND_DB,

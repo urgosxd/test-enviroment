@@ -29,6 +29,11 @@
  * fixture's own model, so NO daemon is contacted and NO container is started. The stub also logs every
  * invocation, which is what makes "nothing was started" an observation instead of a claim.
  *
+ * THE MODEL CARRIES PORT MAPPINGS for the backend service (`alpha-api`) and the frontend web service
+ * (`alpha-extra`), published on THIS run's derived host ports, because the compose door derives the
+ * three base URLs from the pair's own rendered port-mapping targets: a fixture model without them is
+ * refused as NOT MEASURED before any plan can be derived.
+ *
  * ## Hermetic, and honest about what it does NOT cover
  *
  * Every child is a node/bash process on a temp tree; the only files read outside the scratch directory
@@ -40,11 +45,13 @@
 
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+
+import { profile } from "./run-profile.mjs";
 
 /** This checkout. Derived from the file's own location, never from the caller's cwd. */
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -124,6 +131,10 @@ function composeInclude(rendered) {
   const blocks = Object.entries(rendered).map(([name, shape]) => {
     const lines = [`  ${name}:`, `    image: ${shape.image}`];
     if (shape.build !== undefined) lines.push("    build:", "      context: .", "      dockerfile: Dockerfile");
+    if (Array.isArray(shape.ports) && shape.ports.length > 0) {
+      lines.push("    ports:");
+      for (const port of shape.ports) lines.push(`      - "${port.published}:${port.target}"`);
+    }
     if (shape.healthcheck !== undefined) {
       lines.push(
         "    healthcheck:",
@@ -183,6 +194,41 @@ components:
 /** The fixture's own declared lane, collector and rendered services — one source for every assertion. */
 const LANE = ["alpha-db", "alpha-worker", "alpha-api"];
 const COLLECTOR = ["alpha-api", "alpha-migrate", "alpha-db", "alpha-worker"];
+
+/**
+ * The pair view this fixture's manifest declares, in the shape `pairView()` emits: the ONE input
+ * `profile()` needs to derive the published host ports the fixture's port mappings must carry.
+ */
+const FIXTURE_VIEW = (() => {
+  const backend = {
+    name: "backend",
+    service: "alpha-api",
+    databaseService: "alpha-db",
+    migrateService: "alpha-migrate",
+    database: "alpha",
+    suiteDatabase: "alpha_suite",
+    volumeKey: "RUN_VOLUME_ALPHA",
+    dataVolume: "alpha-data",
+    databaseUrlKeys: ["DATABASE_URL"],
+    suiteDatabaseUrlKeys: ["ALPHA_TEST_DATABASE_URL"],
+  };
+  const frontend = {
+    name: "frontend",
+    service: "alpha-worker",
+    webService: "alpha-extra",
+    databaseService: "alpha-db",
+    database: "alpha_fe",
+    volumeKey: "RUN_VOLUME_ALPHAFE",
+    dataVolume: "alpha-fe-data",
+    databaseUrlKeys: ["DATABASE_URL"],
+  };
+  return { components: [backend, frontend], byName: { backend, frontend } };
+})();
+
+/** The run id every case runs under (`runLaneServices`), and its derived PUBLISHED host ports. */
+const RUN_ID = "default";
+const DERIVED = profile(RUN_ID, FIXTURE_VIEW);
+
 const RENDERED = {
   "alpha-db": { image: "postgres:16-alpine", healthcheck: { test: ["CMD-SHELL", "pg_isready -U alpha"] } },
   "alpha-migrate": { image: "alpha/api:fixture", build: { context: "/tmp/alpha", dockerfile: "Dockerfile" } },
@@ -190,9 +236,14 @@ const RENDERED = {
     image: "alpha/api:fixture",
     build: { context: "/tmp/alpha", dockerfile: "Dockerfile" },
     healthcheck: { test: ["CMD-SHELL", "exit 0"] },
+    ports: [{ target: 7777, published: String(DERIVED.RUN_BACKEND_PORT), protocol: "tcp" }],
   },
   "alpha-worker": { image: "alpha/worker:fixture" },
-  "alpha-extra": { image: "alpha/extra:fixture", healthcheck: { test: ["CMD-SHELL", "exit 0"] } },
+  "alpha-extra": {
+    image: "alpha/extra:fixture",
+    healthcheck: { test: ["CMD-SHELL", "exit 0"] },
+    ports: [{ target: 80, published: String(DERIVED.RUN_WEB_PORT), protocol: "tcp" }],
+  },
 };
 
 /**
@@ -263,7 +314,9 @@ function runLaneServices({ pairRoot, stubDirectory }, args = ["--json"]) {
     env: {
       ...process.env,
       TESTENV_PACK: pairRoot,
-      RUN_ID: "default",
+      RUN_ID,
+      // The plan is a READ: the render-only mode keeps the door from creating this checkout's workdir.
+      TESTENV_COMPOSE_RENDER_ONLY: "1",
       PATH: `${stubDirectory}${path.delimiter}${process.env.PATH ?? ""}`,
     },
   });
@@ -488,7 +541,14 @@ test("S2/S3(f): neither the Makefile nor the up plan contains a reference-pair s
 test("S8(g): no lane, no rendered service, and an unparsable render all REFUSE with empty stdout", (t) => {
   const cases = [
     { label: "a manifest that declares no lane", fixture: () => buildPair(t, { lane: [] }), subject: /lane/i },
-    { label: "a render that declares no service", fixture: () => buildPair(t, { rendered: {} }), subject: /no service/i },
+    {
+      label: "a render that declares no service",
+      // Through the door a model with no service has no port mapping either, so the DOOR refuses it as
+      // NOT MEASURED with its own sentence and the plan forwards that sentence — a refusal is exit 1 with
+      // empty stdout and ONE line whichever door spoke first.
+      fixture: () => buildPair(t, { rendered: {} }),
+      subject: /cannot be derived|no service/i,
+    },
     {
       label: "a render that is not JSON",
       fixture: () => buildPair(t, { renderOutput: "this is not json {{{" }),
@@ -570,4 +630,54 @@ test("S8(h): healthcheck.disable:true is no healthcheck, and an empty one-shot s
     ["alpha-migrate", "alpha-extra"],
     "with collector equal to lane, every rendered service outside the lane is unaddressed and must be named",
   );
+});
+
+// ---------------------------------------------------------------------------------------
+// (i) THE COMPOSE DOOR RENDERS THIS FIXTURE'S PORT-MAPPED SHAPE, AND THE PLAN ANSWERS
+// ---------------------------------------------------------------------------------------
+
+/**
+ * S2(i): the fixture's model is one the door can DERIVE from, and the plan answers it.
+ *
+ * The door (`scripts/compose.sh`) derives the three base URLs from the pair's own rendered port-mapping
+ * targets; a fixture model that declared no mapping for `alpha-api`/`alpha-extra` was refused as
+ * NOT MEASURED before any plan could be derived. This case pins BOTH halves: the door renders the
+ * fixture's published/derived shape (exit 0, model on stdout, no placeholder), and
+ * `node scripts/lane-services.mjs --json` exits 0 with the declared lane.
+ */
+test("S2(i): the compose door renders the fixture's port-mapped model and the plan answers it", (t) => {
+  const fixture = buildPair(t);
+  const workdir = path.join(ROOT, "workdir");
+  const before = existsSync(workdir) ? readdirSync(workdir).sort() : [];
+
+  const rendered = spawnSync(path.join(ROOT, "scripts", "compose.sh"), ["config", "--format", "json"], {
+    cwd: ROOT,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      TESTENV_PACK: fixture.pairRoot,
+      RUN_ID,
+      TESTENV_COMPOSE_RENDER_ONLY: "1",
+      PATH: `${fixture.stubDirectory}${path.delimiter}${process.env.PATH ?? ""}`,
+    },
+  });
+  assert.equal(rendered.status, 0, `the door must render the fixture's port-mapped model: exit ${rendered.status}\n${rendered.stderr}`);
+  const model = JSON.parse(rendered.stdout);
+  assert.deepEqual(
+    model.services["alpha-api"].ports,
+    [{ target: 7777, published: String(DERIVED.RUN_BACKEND_PORT), protocol: "tcp" }],
+    `the backend mapping names the profile's derived published port ${DERIVED.RUN_BACKEND_PORT}`,
+  );
+  assert.deepEqual(
+    model.services["alpha-extra"].ports,
+    [{ target: 80, published: String(DERIVED.RUN_WEB_PORT), protocol: "tcp" }],
+    `the frontend web mapping names the profile's derived published port ${DERIVED.RUN_WEB_PORT}`,
+  );
+  assert.equal(rendered.stdout.includes("pending.invalid"), false, "the discovery placeholder never reaches the model a caller gets");
+
+  const plan = planOf(fixture);
+  assert.deepEqual(plan.lane.map((entry) => entry.service), LANE, "and the plan over that model exits 0 with the declared lane");
+
+  const after = existsSync(workdir) ? readdirSync(workdir).sort() : [];
+  assert.deepEqual(after, before, "the render-only door writes NOTHING into this checkout's workdir");
 });

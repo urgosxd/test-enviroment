@@ -160,7 +160,7 @@ function modelJson() {
         environment: {
           DATABASE_URL: "postgres://fixture:fixture@db-frontend:5432/frontend_test",
           INGEST_API_BASE_URL: "http://10.213.240.10:4173",
-          PUBLIC_BASE_URL: "http://frontend:8080",
+          PUBLIC_BASE_URL: "http://web:80",
         },
         healthcheck: { test: ["CMD-SHELL", "exit 0"] },
       },
@@ -953,7 +953,7 @@ const ALPHA_MODEL = {
       environment: {
         DATABASE_URL: "postgres://alpha:alpha@alpha-fe-db:5432/alpha_fe_test",
         INGEST_API_BASE_URL: "http://10.213.240.10:4173",
-        PUBLIC_BASE_URL: "http://alpha-worker:8080",
+        PUBLIC_BASE_URL: "http://alpha-extra:80",
       },
       healthcheck: { test: ["CMD-SHELL", "exit 0"] },
     },
@@ -1242,6 +1242,48 @@ test("S5: model-profile FAILS when the rendered model is not this run's derivati
   assert.ok(line.includes("10.213.1.0/24"), `and the value derived beside it: ${line}`);
   assert.match(result.out, /^NOT APT — \d+ check\(s\) failed:$/m);
   assert.match(checkLine(result, "addressable"), /^PASS\s+addressable — /, "the lane is still addressable; the failure is the derivation");
+});
+
+test("S2: model-profile is NOT MEASURED with the derivation's sentence when a service's port mapping is unusable — never a FAIL and never APT", (t) => {
+  const pair = buildPair(t);
+  const model = modelJson();
+  // The web service's mapping is what the container port is derived from; with none, the two
+  // port-dependent subjects cannot be looked at and NOTHING else is wrong with the model.
+  delete model.services.web.ports;
+  const run = fakeRuntime({
+    model,
+    components: { [pair.backend]: { head: pair.backendSha }, [pair.frontend]: { head: pair.frontendSha } },
+  });
+  const result = diagnose(pair, { run });
+
+  assert.equal(result.code, 1, result.out + result.err);
+  const line = checkLine(result, "model-profile");
+  assert.ok(line !== undefined, `the model-profile check is reported: ${result.out}`);
+  assert.match(line, /^NOT MEASURED\s+model-profile — /, `an unusable port mapping is NOT MEASURED, never a FAIL: ${line}`);
+  assert.ok(line.includes("the container port of service 'web' cannot be derived"), `and it quotes the derivation's own sentence: ${line}`);
+  assert.match(result.out, /^NOT MEASURED — \d+ check\(s\) could not be looked at:$/m, "NOT MEASURED still exits 1");
+  assert.doesNotMatch(result.out, /NOT APT/, "nothing about this model failed: the port could not be looked at");
+});
+
+test("S2: the render check is NOT MEASURED when the compose door refuses with the derivation's sentence, and a plain render failure is still a FAIL", (t) => {
+  const pair = buildPair(t);
+  const components = { [pair.backend]: { head: pair.backendSha }, [pair.frontend]: { head: pair.frontendSha } };
+  const sentence = "compose: NOT MEASURED: the container port of service 'web' cannot be derived: the rendered model declares no port mapping for it";
+
+  const refused = diagnose(pair, { run: fakeRuntime({ components, compose: { status: 1, stdout: "", stderr: `${sentence}\n` } }) });
+  const renderLine = checkLine(refused, "render");
+  assert.ok(renderLine !== undefined, `the render check is reported: ${refused.out}`);
+  assert.match(renderLine, /^NOT MEASURED\s+render — /, `the door's NOT MEASURED refusal is NOT MEASURED here, not a FAIL: ${renderLine}`);
+  assert.ok(renderLine.includes("the container port of service 'web' cannot be derived"), `and the derivation's sentence is the reason: ${renderLine}`);
+  assert.equal(refused.code, 1, refused.out + refused.err);
+  assert.match(refused.out, /^NOT MEASURED — \d+ check\(s\) could not be looked at:$/m, "the overall verdict is NOT MEASURED");
+  assert.doesNotMatch(refused.out, /NOT APT/, "the precedence is untouched: nothing failed, one thing could not be looked at");
+
+  // PRESERVE: a render that fails WITHOUT the derivation's refusal is still a FAIL and NOT APT.
+  const broken = diagnose(pair, { run: fakeRuntime({ components, compose: { status: 1, stdout: "", stderr: "boom\n" } }) });
+  const brokenRender = checkLine(broken, "render");
+  assert.match(brokenRender, /^FAIL\s+render — /, `a plain render failure is still a FAIL: ${brokenRender}`);
+  assert.match(broken.out, /^NOT APT — \d+ check\(s\) failed:$/m, "and one failed check gives NOT APT");
 });
 
 test("S5: model-profile is NOT MEASURED when the derivation is unreadable — never a PASS and never a FAIL", (t) => {

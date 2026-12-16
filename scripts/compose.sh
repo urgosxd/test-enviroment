@@ -29,6 +29,10 @@
 # run's host work directory, because Docker would otherwise create the bind-mount target as root.
 # `TESTENV_COMPOSE_RENDER_ONLY=1` is a render-only mode: the model is rendered and the run's host
 # work directory is not created, so a read-only check can render without writing anything.
+#
+# THE THREE BASE URLS ARE DERIVED HERE, from one throwaway discovery render of the pair with the same
+# `-p`/`-f`: their ports are the targets of the pair's own port mappings, and a mapping nobody could
+# derive refuses the whole command as NOT MEASURED instead of starting anything on a guessed port.
 
 set -uo pipefail
 
@@ -100,12 +104,43 @@ eval "${pair_vocabulary}"
 export COMPOSE_PROJECT_NAME="${RUN_PROJECT}"
 # The published host ports. WHICH variable each include interpolates is the pair's, so the manifest
 # declares it (`port_env`) beside the profile value that fills it (`port_from`), and this loop
-# exports those names with THIS run's values. The CONTAINER ports stay 4173 and 80.
+# exports those names with THIS run's values. The CONTAINER ports are not spelled here: they are
+# derived from the pair's rendered port-mapping targets by the discovery render below.
 for pair_port in ${PAIR_PORTS}; do
   port_name="${pair_port%%=*}"
   port_from="${pair_port#*=}"
   export "${port_name}=${!port_from}"
 done
+
+# THE CONTAINER PORTS ARE DERIVED FROM THE PAIR'S OWN RENDER, and this door is where that happens.
+# Compose interpolation cannot read a mapping's target back into an environment variable, so the three
+# base URLs cannot be composed by `scripts/run-profile.sh` (which knows the run, not the pair's
+# in-container wiring): they are derived HERE, from one throwaway render with the SAME `-p`/`-f` and a
+# placeholder in their place, piped to the SAME derivation `scripts/run-profile.mjs` exports.
+#
+# THE PLACEHOLDER exists ONLY for this discovery render and never reaches the model a caller gets or a
+# check: the real `docker compose` below runs with the derived URLs evaluated and exported. There is no
+# `--no-interpolate` bypass: the discovery render interpolates the whole model, so the targets read out
+# of it are the pair's real ones. A mapping nobody could derive aborts with the derivation's own
+# sentence (`compose: NOT MEASURED: …`) and nothing is started — before the run's host directory is
+# created, so a refused door writes nothing.
+readonly PENDING_BASE_URL="http://pending.invalid"
+pending_base_urls() {
+  RUN_INGEST_BASE_URL="${PENDING_BASE_URL}" \
+  RUN_PUBLIC_BASE_URL="${PENDING_BASE_URL}" \
+  RUN_E2E_BASE_URL="${PENDING_BASE_URL}" \
+  docker compose -p "${RUN_PROJECT}" -f "${COMPOSE_ROOT}/${PAIR_PATH_COMPOSE_FILE}" config --format json
+}
+
+rendered_model="$(pending_base_urls)" || {
+  echo "compose: the discovery render failed; nothing may proceed" >&2
+  exit 1
+}
+derived_urls="$(printf '%s' "${rendered_model}" | node "${COMPOSE_ROOT}/scripts/run-profile.mjs" --base-urls)" || exit 1
+# Evaluated and exported, so the real compose call below interpolates the DERIVED URLs: `eval` of an
+# empty answer cannot happen here because the assignment above exits 1 when the derivation refuses.
+eval "${derived_urls}"
+export RUN_INGEST_BASE_URL RUN_PUBLIC_BASE_URL RUN_E2E_BASE_URL
 
 # The corpus, the provider-mode file and the miss diagnostics are host state, one directory per
 # run: two runs sharing `workdir/` would share a corpus and a cassette counter.

@@ -40,6 +40,9 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { pairView } from "./pair.mjs";
+import { profile } from "./run-profile.mjs";
+
 /** This checkout. Derived from the file's own location, never from the caller's cwd. */
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const COMPOSE = path.join(ROOT, "scripts", "compose.sh");
@@ -70,18 +73,35 @@ function removeDerivedDirectories() {
 }
 
 /**
- * A `docker` that answers 0 and does nothing else, placed FIRST on `PATH`.
+ * A `docker` that answers renders and nothing else, placed FIRST on `PATH`.
  *
  * `config -q` is a render: it reads the files, interpolates and validates, and never contacts a
  * daemon. The stub makes that explicit — if the script ever needed Docker for real, this probe would
  * answer 0 without one and the comparison below would say nothing, so the stub's presence is checked
  * through the absence of a "command not found" before the runs are trusted.
+ *
+ * `config --format json` answers a model whose port mappings carry the run's derived PUBLISHED host
+ * ports, because the door runs its ONE discovery render through the same docker and derives the
+ * container ports from THAT model: a stub answering nothing would be refused as NOT MEASURED before
+ * the two modes could be compared at all.
  */
-function dockerStub(t) {
+function dockerStub(t, runId) {
   const directory = mkdtempSync(path.join(os.tmpdir(), "compose-render-only-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const view = pairView();
+  const derived = profile(runId, view);
+  const model = {
+    name: derived.RUN_PROJECT,
+    services: {
+      [view.byName.backend.service]: { ports: [{ target: 4173, published: String(derived.RUN_BACKEND_PORT), protocol: "tcp" }] },
+      [view.byName.frontend.webService]: { ports: [{ target: 80, published: String(derived.RUN_WEB_PORT), protocol: "tcp" }] },
+    },
+  };
   const stub = path.join(directory, "docker");
-  writeFileSync(stub, "#!/bin/sh\n# render-only probe: a render writes nothing and starts nothing\nexit 0\n");
+  writeFileSync(
+    stub,
+    `#!/bin/sh\n# render-only probe: a render writes nothing and starts nothing\ncase "$*" in\n  *"config --format json"*) cat <<'__PROBE_MODEL__'\n${JSON.stringify(model, null, 2)}\n__PROBE_MODEL__\n    exit 0 ;;\n  *) exit 0 ;;\nesac\n`,
+  );
   chmodSync(stub, 0o755);
   return directory;
 }
@@ -102,7 +122,7 @@ test("S6: the default run still creates the run's host directory, the render-onl
     return;
   }
 
-  const stubDirectory = dockerStub(t);
+  const stubDirectory = dockerStub(t, RUN_ID);
   const environment = { PATH: `${stubDirectory}${path.delimiter}${process.env.PATH ?? ""}` };
   // A previous interrupted run must not be read as this one's result.
   removeDerivedDirectories();

@@ -73,6 +73,24 @@
  * derivation time, and `verifyModel` enforces it a second time on the RENDERED compose model,
  * before a container exists. Nothing here has a default database name.
  *
+ * ## The container ports are DERIVED from the pair's own render, and there is no constant
+ *
+ * Only the PUBLISHED host side of a mapping moves with the run id; the CONTAINER side belongs to the
+ * pair (one pair's frontend listens on 80, another's on 8080), so this module may not spell it. The
+ * one derivation reads the target of each service's port mapping out of the rendered model — the
+ * backend service's mapping and the frontend web service's mapping — and produces BOTH the three base
+ * URLs (`derivedBaseUrls`) and the subjects `verifyModel` compares against them. One derivation feeds
+ * the URL and the check, so the contradiction of enforcing one port and declaring another cannot
+ * exist. A service whose mapping is unusable (none, a non-numeric target, or several mappings with no
+ * single one published on this run's host port) is NOT MEASURED with its own sentence naming the
+ * service — never a silent default and never a FAIL.
+ *
+ * `profile` therefore carries NO `*_BASE_URL` key: those URLs are underivable before a render. They are
+ * derived inside `scripts/compose.sh` (the one compose door) from a throwaway discovery render, and
+ * exported for the real command: `node scripts/run-profile.mjs --base-urls` reads that render on stdin
+ * and prints the shell-eval-able assignments, or exits 1 with a sentence prefixed
+ * `compose: NOT MEASURED: `.
+ *
  * ## CLI
  *
  *   node scripts/run-profile.mjs --export        # `export K='V'` lines, for `eval`
@@ -80,8 +98,10 @@
  *   node scripts/run-profile.mjs --json           # the profile as JSON
  *   node scripts/run-profile.mjs table [ID ...]   # the human-readable derived-value table
  *   node scripts/run-profile.mjs verify < model.json   # compare a rendered model to the profile
+ *   node scripts/run-profile.mjs --base-urls < model.json   # the three derived URLs, for `eval`
  *
- * `verify` prints one `PASS:`/`FAIL:` line per derived value and exits non-zero on any FAIL.
+ * `verify` prints one `FAIL:` line per mismatched value and one `NOT MEASURED:` line per subject the
+ * unusable mapping left unmeasured, and exits non-zero on any FAIL or NOT MEASURED.
  */
 
 import { readFileSync, readdirSync } from "node:fs";
@@ -110,19 +130,112 @@ const INDEX_MAX = 99;
 const DEFAULT_INDEX = 240;
 
 /**
- * The container ports the stack binds INSIDE its own network, one per server: the backend's
- * application port, nginx's port, and the frontend application server's port (the one the public
- * base URL points at and nginx proxies to). Only the PUBLISHED host side moves with the run id; these
- * stay fixed, because the pair's in-container wiring is not run-scoped.
- *
- * The third has no home in the pair's manifest vocabulary, which declares the PUBLISHED host port
- * (`port_env`/`port_from`) and nothing about an in-container port — so it is declared here, ONCE, as
- * a named constant beside the other two, and every composition reads it. A base URL that moves under
- * a running pair is a silent break, not a refactor.
+ * The prefix the compose door's refusal carries on stderr, and the one `doctor` keys on: one spelling,
+ * so the door and the check that judges it cannot drift about what NOT MEASURED looks like.
  */
-export const BACKEND_CONTAINER_PORT = 4173;
-export const WEB_CONTAINER_PORT = 80;
-export const FRONTEND_CONTAINER_PORT = 8080;
+export const COMPOSE_NOT_MEASURED_PREFIX = "compose: NOT MEASURED: ";
+
+/**
+ * The target of ONE service's port mapping, read out of the rendered model.
+ *
+ * Selection, stated once: a service declaring exactly one mapping uses it; a service declaring several
+ * resolves by the run's PUBLISHED host port; zero entries, a missing or non-numeric target, or several
+ * mappings with no single one published on that port is NOT MEASURED with its own sentence naming the
+ * service and why. There is no default: a port a pair did not declare is a port nobody measured.
+ *
+ * @param {object} model - `docker compose ... config --format json` output
+ * @param {string} service - the rendered service whose mapping is read
+ * @param {string|number} publishedPort - the run's derived PUBLISHED host port
+ * @returns {{target?: number, notMeasured?: string}}
+ */
+function targetOfService(model, service, publishedPort) {
+  const declared = model?.services?.[service]?.ports;
+  const entries = Array.isArray(declared) ? declared : [];
+  if (entries.length === 0) {
+    return {
+      notMeasured: `the container port of service '${service}' cannot be derived: the rendered model declares no port mapping for it`,
+    };
+  }
+  let chosen;
+  if (entries.length === 1) {
+    chosen = entries[0];
+  } else {
+    const matches = entries.filter((entry) => String(entry?.published) === String(publishedPort));
+    if (matches.length === 0) {
+      return {
+        notMeasured: `the container port of service '${service}' cannot be derived: it declares ${entries.length} port mappings and none is published on host port ${publishedPort}, so the target is ambiguous`,
+      };
+    }
+    if (matches.length > 1) {
+      return {
+        notMeasured: `the container port of service '${service}' cannot be derived: ${matches.length} port mappings are published on host port ${publishedPort}, so the target is ambiguous`,
+      };
+    }
+    chosen = matches[0];
+  }
+  const raw = chosen?.target;
+  const text = typeof raw === "number" ? String(raw) : typeof raw === "string" ? raw.trim() : "";
+  if (!/^\d+$/.test(text) || Number(text) <= 0) {
+    return {
+      notMeasured: `the container port of service '${service}' cannot be derived: its port mapping declares no numeric target (target is ${JSON.stringify(raw ?? null)})`,
+    };
+  }
+  return { target: Number(text) };
+}
+
+/**
+ * THE one derivation of the container ports, read out of the rendered model.
+ *
+ * @param {object} model - `docker compose ... config --format json` output
+ * @param {Record<string, string|number>} p - the run's profile (the PUBLISHED host ports are its values)
+ * @param {object} [pair] - the pair's vocabulary; read from the manifest when absent
+ * @returns {{backendTarget: number|undefined, frontendTarget: number|undefined,
+ *            backendSentence: string|null, frontendSentence: string|null, notMeasured: string[]}}
+ */
+export function deriveContainerPorts(model, p, pair = undefined) {
+  const view = pair ?? pairView();
+  const backend = view.byName.backend;
+  const frontend = view.byName.frontend;
+  const backendPort = targetOfService(model, backend.service, p.RUN_BACKEND_PORT);
+  const frontendPort = targetOfService(model, frontend.webService, p.RUN_WEB_PORT);
+  const notMeasured = [backendPort.notMeasured, frontendPort.notMeasured].filter((sentence) => sentence !== undefined);
+  return {
+    backendTarget: backendPort.target,
+    frontendTarget: frontendPort.target,
+    backendSentence: backendPort.notMeasured ?? null,
+    frontendSentence: frontendPort.notMeasured ?? null,
+    notMeasured,
+  };
+}
+
+/**
+ * The three base URLs, built from the SAME derivation the checks read.
+ *
+ * The hop is the backend's BOUND address and the backend's derived container target; both public and
+ * E2E base URLs name the frontend web service — the service the mapping belongs to — and its derived
+ * target. When either mapping is unusable the answer carries the derivation's sentences and NO URL: an
+ * invented port would be the false statement this derivation exists to remove.
+ *
+ * @param {object} model - `docker compose ... config --format json` output
+ * @param {Record<string, string|number>} p - the run's profile
+ * @param {object} [pair] - the pair's vocabulary; read from the manifest when absent
+ * @returns {{notMeasured: string[], RUN_INGEST_BASE_URL?: string, RUN_PUBLIC_BASE_URL?: string, RUN_E2E_BASE_URL?: string}}
+ */
+export function derivedBaseUrls(model, p, pair = undefined) {
+  const view = pair ?? pairView();
+  const frontend = view.byName.frontend;
+  const ports = deriveContainerPorts(model, p, view);
+  if (ports.backendSentence !== null || ports.frontendSentence !== null) {
+    return { notMeasured: ports.notMeasured };
+  }
+  const publicBaseUrl = `http://${frontend.webService}:${ports.frontendTarget}`;
+  return {
+    notMeasured: [],
+    RUN_INGEST_BASE_URL: `http://${p.RUN_BACKEND_ADDRESS}:${ports.backendTarget}`,
+    RUN_PUBLIC_BASE_URL: publicBaseUrl,
+    RUN_E2E_BASE_URL: publicBaseUrl,
+  };
+}
 
 /** FNV-1a over the verbatim id: small, dependency-free, and stable across Node versions. */
 function fnv1a(value) {
@@ -244,20 +357,18 @@ export function profile(runId = undefined, pair = undefined, options = {}) {
     RUN_NETWORK: `${project}_testnet`,
     RUN_SUBNET: subnet,
     RUN_BACKEND_ADDRESS: address,
-    // PUBLISHED host ports. The container ports stay 4173 and 80: only the host side moves.
-    // The default lane keeps the two documented ports literally (they predate the index
-    // block); every other run takes its own block, so no derived port equals the default's.
+    // PUBLISHED host ports: only the host side moves with the run id. The CONTAINER ports are NOT
+    // spelled here — each one is derived from the pair's rendered port-mapping target by
+    // `deriveContainerPorts`. The default lane keeps the two documented host ports literally (they
+    // predate the index block); every other run takes its own block, so no derived port equals the default's.
     RUN_BACKEND_PORT: isDefault ? 4173 : 4173 + index * 10,
     RUN_WEB_PORT: isDefault ? 8088 : 8088 + index * 10,
     RUN_BACKEND_DB: `${backend.database}_${token}`,
     RUN_FRONTEND_DB: `${frontend.database}_${token}`,
     RUN_SUITE_DB: `${backend.suiteDatabase}_${token}`,
-    // The hop: the frontend client's base URL, which must be the backend's BIND address.
-    RUN_INGEST_BASE_URL: `http://${address}:${BACKEND_CONTAINER_PORT}`,
-    // Both stay in-network: they are compose service names, so they are already run-scoped by
-    // the run's own project network.
-    RUN_PUBLIC_BASE_URL: `http://${frontend.service}:${FRONTEND_CONTAINER_PORT}`,
-    RUN_E2E_BASE_URL: `http://${frontend.webService}:${WEB_CONTAINER_PORT}`,
+    // NO `*_BASE_URL` HERE: the three base URLs name a CONTAINER port, and a container port is a fact
+    // of the pair's rendered model that does not exist before a render. They are derived by
+    // `derivedBaseUrls` from that render, inside `scripts/compose.sh`, and never defaulted here.
     // Docker prefixes a project's volumes with the project name; named here so the run's shell can
     // export them for `scripts/compose.sh` (`scripts/run-profile.sh`) and so the `down` recipe can
     // name the two volumes it keeps.
@@ -302,15 +413,26 @@ function dbOf(dsn) {
  * TIER services are skipped, because the lane render does not carry the `tiers` profile, so a
  * lane render has none of them to compare.
  *
+ * Port-dependent subjects (both services' published host ports, the frontend's
+ * `INGEST_API_BASE_URL` and `PUBLIC_BASE_URL`) are compared against the container targets derived
+ * from the SAME rendered model. When a service's mapping is unusable those subjects cannot be looked
+ * at, so they land in `notMeasured` with the derivation's own sentence — never as a FAIL and never
+ * as an invented default.
+ *
  * @param {object} model - `docker compose ... config --format json` output.
  * @param {Record<string, string|number>} p - the profile to compare against.
- * @returns {string[]} one problem per mismatched value; empty means the model is the derivation.
+ * @returns {{problems: string[], notMeasured: string[]}} one entry per mismatched value and one per
+ *   subject the unusable mapping left unmeasured; both empty means the model is the derivation.
  */
 export function verifyModel(model, p, pair = undefined) {
   const view = pair ?? pairView();
   const backend = view.byName.backend;
   const frontend = view.byName.frontend;
   const problems = [];
+  const notMeasured = [];
+  const markNotMeasured = (sentence) => {
+    if (sentence !== null && !notMeasured.includes(sentence)) notMeasured.push(sentence);
+  };
   const check = (label, actual, expected) => {
     if (actual === undefined) {
       problems.push(`${label} is ABSENT from the rendered model (expected ${JSON.stringify(expected)})`);
@@ -342,16 +464,32 @@ export function verifyModel(model, p, pair = undefined) {
   for (const key of frontend.databaseUrlKeys) {
     check(`${frontend.service}.${key} database`, dbOf(envOf(model, frontend.service)?.[key]), p.RUN_FRONTEND_DB);
   }
-  check(`${frontend.service}.INGEST_API_BASE_URL`, envOf(model, frontend.service)?.INGEST_API_BASE_URL, p.RUN_INGEST_BASE_URL);
-  check(`${frontend.service}.PUBLIC_BASE_URL`, envOf(model, frontend.service)?.PUBLIC_BASE_URL, p.RUN_PUBLIC_BASE_URL);
-
-  // ---- published host ports --------------------------------------------------------
+  // ---- the port-dependent subjects, against the container ports DERIVED from this model ---
+  const ports = deriveContainerPorts(model, p, view);
   const published = (service, target) => {
     const entry = (model?.services?.[service]?.ports ?? []).find((port) => String(port.target) === String(target));
     return entry === undefined ? undefined : String(entry.published);
   };
-  check(`${backend.service} published host port`, published(backend.service, BACKEND_CONTAINER_PORT), p.RUN_BACKEND_PORT);
-  check(`${frontend.webService} published host port`, published(frontend.webService, WEB_CONTAINER_PORT), p.RUN_WEB_PORT);
+  if (ports.backendSentence !== null) {
+    markNotMeasured(ports.backendSentence);
+  } else {
+    check(
+      `${frontend.service}.INGEST_API_BASE_URL`,
+      envOf(model, frontend.service)?.INGEST_API_BASE_URL,
+      `http://${p.RUN_BACKEND_ADDRESS}:${ports.backendTarget}`,
+    );
+    check(`${backend.service} published host port`, published(backend.service, ports.backendTarget), p.RUN_BACKEND_PORT);
+  }
+  if (ports.frontendSentence !== null) {
+    markNotMeasured(ports.frontendSentence);
+  } else {
+    check(
+      `${frontend.service}.PUBLIC_BASE_URL`,
+      envOf(model, frontend.service)?.PUBLIC_BASE_URL,
+      `http://${frontend.webService}:${ports.frontendTarget}`,
+    );
+    check(`${frontend.webService} published host port`, published(frontend.webService, ports.frontendTarget), p.RUN_WEB_PORT);
+  }
 
   // ---- the workspace the corpus lives in -------------------------------------------
   const workMount = (model?.services?.[backend.service]?.volumes ?? []).find((volume) => volume.target === "/work");
@@ -383,7 +521,7 @@ export function verifyModel(model, p, pair = undefined) {
     }
   }
 
-  return problems;
+  return { problems, notMeasured };
 }
 
 // ---------------------------------------------------------------------------------------
@@ -416,7 +554,8 @@ function asMake(p) {
  * else: it is the sanitized form (docker accepts only `[a-z0-9_-]` in a project name), so it is
  * NOT the directory name and must never be read as one. The variable keeps its name — consumers
  * bind it — and the ROW says what it is. `RUN_ARTIFACTS` and `RUN_ARTIFACTS_PATH` are annotated
- * for the same reason: one is read from disk, the other is the creation target.
+ * for the same reason: one is read from disk, the other is the creation target. The three base URLs
+ * have no row: they are underivable before a render, so `profile()` does not carry them.
  */
 const TABLE_ROWS = [
   ["RUN_PROJECT", "docker project label (NOT a directory name)"],
@@ -428,9 +567,6 @@ const TABLE_ROWS = [
   ["RUN_BACKEND_DB", ""],
   ["RUN_FRONTEND_DB", ""],
   ["RUN_SUITE_DB", ""],
-  ["RUN_INGEST_BASE_URL", ""],
-  ["RUN_PUBLIC_BASE_URL", ""],
-  ["RUN_E2E_BASE_URL", ""],
   ["RUN_WORKDIR", ""],
   ["RUN_ARTIFACTS", "read on disk (empty when the run has not produced one)"],
   ["RUN_ARTIFACTS_PATH", "derived creation target"],
@@ -483,26 +619,53 @@ async function main(argv) {
       console.error("FAIL: probe unreadable — the rendered compose model is not JSON");
       return 1;
     }
-    const problems = verifyModel(model, p, pair);
+    const { problems, notMeasured } = verifyModel(model, p, pair);
     for (const problem of problems) console.log(`FAIL: ${problem}`);
-    if (problems.length === 0) {
+    for (const sentence of notMeasured) console.log(`NOT MEASURED: ${sentence}`);
+    if (problems.length === 0 && notMeasured.length === 0) {
       console.log(
         `run-profile: OK — the rendered model IS RUN_ID=${p.RUN_ID} (project ${p.RUN_PROJECT}, subnet ${p.RUN_SUBNET}, ports ${p.RUN_BACKEND_PORT}/${p.RUN_WEB_PORT}, databases ${p.RUN_BACKEND_DB}/${p.RUN_FRONTEND_DB}/${p.RUN_SUITE_DB})`,
       );
       return 0;
     }
     console.error(
-      `run-profile: ${problems.length} rendered value(s) do not come from the derivation for RUN_ID=${p.RUN_ID}; nothing may be started. Every compose invocation must go through scripts/compose.sh.`,
+      problems.length > 0
+        ? `run-profile: ${problems.length} rendered value(s) do not come from the derivation for RUN_ID=${p.RUN_ID}; nothing may be started. Every compose invocation must go through scripts/compose.sh.`
+        : `run-profile: ${notMeasured.length} subject(s) could NOT be measured for RUN_ID=${p.RUN_ID}; nothing may be started. Every compose invocation must go through scripts/compose.sh.`,
     );
     return 1;
   }
 
   const p = profile(process.env.RUN_ID, pair);
-  if (command === "--json") console.log(JSON.stringify(p, null, 2));
+  if (command === "--base-urls") {
+    // THE DISCOVERY DOOR of `scripts/compose.sh`: one rendered model on stdin, the three derived base
+    // URLs out as shell-eval-able assignments. A subject nobody could measure is exit 1 with the
+    // door's own prefix, so the compose call aborts with THIS sentence and never starts anything.
+    const raw = readFileSync(0, "utf8");
+    let model;
+    try {
+      model = JSON.parse(raw);
+    } catch {
+      console.error(`${COMPOSE_NOT_MEASURED_PREFIX}the discovery render could not be read as a compose model (it is not JSON)`);
+      return 1;
+    }
+    const urls = derivedBaseUrls(model, p, pair);
+    if (urls.notMeasured.length > 0) {
+      console.error(`${COMPOSE_NOT_MEASURED_PREFIX}${urls.notMeasured.join("; ")}`);
+      return 1;
+    }
+    console.log(
+      asExport({
+        RUN_INGEST_BASE_URL: urls.RUN_INGEST_BASE_URL,
+        RUN_PUBLIC_BASE_URL: urls.RUN_PUBLIC_BASE_URL,
+        RUN_E2E_BASE_URL: urls.RUN_E2E_BASE_URL,
+      }),
+    );
+  } else if (command === "--json") console.log(JSON.stringify(p, null, 2));
   else if (command === "--make") console.log(asMake(p));
   else if (command === "--export") console.log(asExport(p));
   else {
-    console.error(`usage: run-profile.mjs [--export|--make|--json|table [RUN_ID...]|verify] (got '${command}')`);
+    console.error(`usage: run-profile.mjs [--export|--make|--json|--base-urls|table [RUN_ID...]|verify] (got '${command}')`);
     return 2;
   }
   return 0;
