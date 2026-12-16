@@ -84,7 +84,6 @@ VOLUME_LIST  := $(if $(VOLUME_NAMES),$(firstword $(VOLUME_NAMES))$(foreach name,
 
 export RUN_ID RUN_TOKEN RUN_INDEX RUN_PROJECT RUN_NETWORK RUN_SUBNET RUN_BACKEND_ADDRESS \
        RUN_BACKEND_PORT RUN_WEB_PORT RUN_BACKEND_DB RUN_FRONTEND_DB RUN_SUITE_DB \
-       RUN_INGEST_BASE_URL RUN_PUBLIC_BASE_URL RUN_E2E_BASE_URL \
        $(VOLUME_VARS) RUN_WORKDIR RUN_ARTIFACTS RUN_ARTIFACTS_PATH
 
 # The repositories under test, derived the same way (one `K=V|K=V` line). `REPO_MODE` unset is
@@ -119,8 +118,12 @@ PROVIDER_MODE_FILE := $(RUN_WORKDIR)/provider-mode
 # `eval` of an empty string SUCCEEDS: a plan nobody could derive aborts with its own sentence, exit 1.
 #
 # THE ONE-SHOT SET RUNS TO COMPLETION BEFORE THE LANE, and compose's own `depends_on` conditions
-# (`service_healthy`, `service_completed_successfully`) are what order its prerequisites. Then, per
-# lane service, in lane order: BUILD -> RECREATE -> WAIT.
+# (`service_healthy`, `service_completed_successfully`) are what order its prerequisites. A ONE-SHOT
+# THAT EXITS NON-ZERO FAILS `up` WITH ITS OWN EXIT CODE AND ONE STDERR SENTENCE NAMING THE SERVICE:
+# `docker compose up <service>` answers 0 regardless of the container's exit code, so the recipe asks
+# compose for `--abort-on-container-exit --exit-code-from <the one-shot>`, captures that code and
+# exits with it verbatim — never `|| exit 1`, which would replace a one-shot's own code with 1. Then,
+# per lane service, in lane order: BUILD -> RECREATE -> WAIT.
 #
 # `--build` on every start that declares a `build:` builds from the current trees, and Docker's own
 # cache decides what is rebuilt. A lane service the render says declares `build:` is started with
@@ -162,7 +165,12 @@ up: repos
 		for note in "$${UP_NOTES[@]}"; do echo "up: $${note}"; done; \
 		for one_shot in "$${UP_ONE_SHOT[@]}"; do \
 			echo "up: one-shot '$${one_shot}' runs to completion before the lane"; \
-			$(COMPOSE) up --build "$${one_shot}" || exit 1; \
+			$(COMPOSE) up --build --abort-on-container-exit --exit-code-from "$${one_shot}" "$${one_shot}"; \
+			one_shot_code=$$?; \
+			if [ "$${one_shot_code}" -ne 0 ]; then \
+				echo "up: one-shot '$${one_shot}' failed with exit code $${one_shot_code}" >&2; \
+				exit "$${one_shot_code}"; \
+			fi; \
 		done; \
 		for index in "$${!UP_LANE_SERVICE[@]}"; do \
 			service="$${UP_LANE_SERVICE[$$index]}"; \

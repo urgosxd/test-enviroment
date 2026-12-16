@@ -179,8 +179,8 @@ test("S8/S4/D7: `up` derives its plan in the recipe, and guards each build-decla
   const oneShotRegion = body.slice(oneShotAt, oneShotEnd).join("\n");
   assert.match(
     oneShotRegion,
-    /\$\(COMPOSE\) up --build "\$\$\{one_shot\}"/,
-    `${ONE_SHOT}: the one-shot must run attached (\`up --build <service>\`, no \`-d\`) so it completes before the lane starts`,
+    /\$\(COMPOSE\) up --build --abort-on-container-exit --exit-code-from "\$\$\{one_shot\}" "\$\$\{one_shot\}"/,
+    `${ONE_SHOT}: the one-shot must run attached (\`up --build <service>\`, no \`-d\`) with compose's own exit-code mechanism (\`--abort-on-container-exit --exit-code-from <service>\`) so it completes before the lane starts and a non-zero one-shot fails \`up\` with its OWN exit code`,
   );
   assert.doesNotMatch(
     oneShotRegion,
