@@ -7,7 +7,7 @@ those two proved together, decides whether that record may still be cited, and t
 
 ```bash
 ./bin/testenv doctor      # is this pair apt to be run — read-only, before anything starts
-./bin/testenv up          # bring the stack up, wait on Docker's health, seed its Stack
+./bin/testenv up          # bring the stack up and run the pair's one-shots, wait on Docker's health
 ./bin/testenv scenario    # run the ONE multi-repository case against it
 ./bin/testenv certify     # write down what those two proved together, and what they did not
 ./bin/testenv citation    # decide whether that record may be cited today, and why not if it may not
@@ -42,9 +42,9 @@ ofk/
 ```
 
 The pair decides **what the stack is made of**: `scripts/compose.sh` asks the pair's own `pack.yaml`
-for the compose file it must render and for the Stack API document `up` seeds through. This
-repository owns the derivation, the compose door, the launcher and the lane library; it tracks no
-byte of the pair.
+for the compose file it must render. The pair also seeds itself through the one-shots its manifest
+declares; the core runs them and never interprets their result. This repository owns the derivation,
+the compose door, the launcher and the lane library; it tracks no byte of the pair.
 
 **The CASES live in the pair**, in its own `scenarios/`: `./bin/testenv scenario` resolves that
 directory through the pair selector, and the lane's absolute path reaches the child as
@@ -82,7 +82,9 @@ RUN_ID=r1 ./bin/testenv down
    recreation is what makes the process that runs the code in the checkout, and a container that still
    answers an old image id after it is a failure naming both ids, never a green. It waits on
    **Docker's own health status** for each one, never on a sleep;
-4. provisions the Stack row and writes its id to `artifacts/<run>/stack-id.txt`.
+4. runs the pair's one-shots to completion — the agnostic way a pair seeds itself — and fails `up`
+   with a one-shot's own exit code when it exits non-zero; the core seeds nothing, writes no
+   identity file and never interprets a one-shot's result.
 
 The provider stub's container is recreated on every `up`: its mode lives in a mounted file that the
 process reads once at startup, so a previous run's mode must not survive.

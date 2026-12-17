@@ -102,17 +102,17 @@ export const COMMANDS = Object.freeze([
     name: "up",
     target: "up",
     flags: ["run-id"],
-    summary: "Bring the stack up: build what is stale, start it, recreate a container whose image moved, wait on Docker's health, seed the Stack",
+    summary: "Bring the stack up: run the pair's one-shots to completion, build what is stale, start the lane, recreate a container whose image moved, wait on Docker's health",
     guarantees: [
       "WHAT `up` starts and IN WHAT ORDER comes from the PAIR, never from a literal: the manifest's `lane` is the boot order, `collector` is the lane plus the one-shot set, and the one-shot set — `collector` minus `lane` — runs to completion BEFORE the lane, with compose's own `depends_on` conditions (`service_healthy`, `service_completed_successfully`) ordering the one-shot's prerequisites",
       "WHICH services exist, WHICH declare a `healthcheck` and WHICH a `build:` comes from ONE render through the compose door (`docker compose config --format json`), read inside the recipe by `scripts/lane-services.mjs` — a lane entry the render does not declare is a FAILURE naming both the manifest entry and the rendered service set, and a rendered service absent from `lane` is NAMED and not started",
       "per lane service, in lane order: BUILD -> RECREATE -> WAIT. The images are built FROM the current trees (`docker compose up --build`), and the process that STARTS is the code in the checkout: a rebuilt image does NOT by itself replace a running container, so a lane service the render says declares a `build:` is started with `--force-recreate` and then `scripts/recreate-stale.mjs` RECREATES its container when the running image id differs from the id the rendered compose model resolves, prints one line per service, and FAILS naming both ids when a recreated container still answers the old one",
       "a lane service that declares no `healthcheck` is NAMED and not waited on, and that is never a failure, and a lane service that declares no `build:` is started without `--force-recreate` and is never guarded by that guard — its image does not move with the tree",
-      "the Stack row is provisioned and its id is written to the run's artifact directory (`stack-id.txt`), because a fresh volume answers `GET /stacks` with nothing and the frontend then refuses an ingest",
+      "the one-shots a pair declares in its collector — `collector` minus `lane` — run to completion before the lane, each one's combined output is captured in `workdir/<run>/one-shot.log` for the operator, and a non-zero exit fails `up` with that one-shot's OWN exit code: that is the agnostic way a pair seeds itself, and the core seeds nothing, writes no identity file and never interprets a one-shot's result",
       "every lane service is started with `--no-deps`, so a lane start cannot bring up, recreate or re-run a dependency the one-shot loop or the lane order already started — and every build-declaring lane service is force-recreated on every `up`, so a service that reads a mounted configuration file once at startup cannot run on a previous run's configuration",
     ],
     doesNot: [
-      "it does not assert that the stack WORKS: `up` proves the containers are healthy and the Stack exists, and `./bin/testenv scenario` is what proves the two products agree",
+      "it does not assert that the stack WORKS: `up` proves the containers are healthy, and it seeds nothing and interprets no one-shot result — `./bin/testenv scenario` is what proves the two products agree",
       "it does not remove a volume, an image or an artifact, and two runs with different `--run-id` values share no container, network, port, database or volume — the stale-container guard REPLACES one container whose image id moved, which is compose's own remove-and-create of that container and of nothing else",
     ],
   },
@@ -201,7 +201,7 @@ export const COMMANDS = Object.freeze([
       "every image it lists, inspects or removes goes through ONE door — `scripts/image-door.sh`, beside `scripts/compose.sh` — and that door refuses anything that is not an image, by name: a container, a volume and a network never reach an act",
     ],
     doesNot: [
-      "it does NOT prove the components' own test suites, their contracts (the MCP tool set, the env contract, the Stack API), a browser flow, or anything about a real vendor — `notCovered` names each of those in the record, plus the consequence that this certificate describes THREE trees and says nothing about what the products' own suites would have said, so a green cannot be read as more than it is",
+      "it does NOT prove the components' own test suites, their contracts (the MCP tool set, the env contract), a browser flow, or anything about a real vendor — `notCovered` names each of those in the record, plus the consequence that this certificate describes THREE trees and says nothing about what the products' own suites would have said, so a green cannot be read as more than it is",
       "it does not decide whether a change may merge or whether the pair is done: it records that THESE bytes brought the stack up and that the one scenario exited with this code, and `NOT CERTIFIED` is written for a red run instead of hiding it",
       "it does not compare a service that has NO container running: a one-shot service such as `migrate-llmwiki` runs its work and EXITS, so `absent` is printed and is not a refusal — what is therefore NOT covered is which bytes such a service ran while it ran",
       "it does not tag, rebuild or re-stamp any image: the labels are written at build time and this verb only READS them — it may REMOVE an image no record names, and it never rebuilds, re-tags or re-stamps one",
@@ -345,7 +345,7 @@ export function helpText() {
   lines.push("");
   lines.push("  THE RUN");
   lines.push("    ./bin/testenv doctor      answer ONE question, read-only: is this pair apt to be run");
-  lines.push("    ./bin/testenv up          bring the stack up and seed its Stack");
+  lines.push("    ./bin/testenv up          bring the stack up and run its one-shots");
   lines.push("    ./bin/testenv scenario    run the one multi-repository case against it");
   lines.push("    ./bin/testenv certify     write down what those two proved together, and what they did not");
   lines.push("    ./bin/testenv citation    decide whether that record may be cited today, and why not if it may not");

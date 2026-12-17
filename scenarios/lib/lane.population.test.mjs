@@ -260,14 +260,12 @@ classes:
         role: env-backend
       - path: .env.test.frontend
         role: env-frontend
+  - class: boundary
+    doctrine: "the provider stub a case calls"
+    shape: "One stub directory."
+    paths:
       - path: stubs/
         role: stubs-dir
-  - class: boundary
-    doctrine: "the API a case calls"
-    shape: "One document, one route."
-    paths:
-      - path: contracts/stack-api.json
-        role: stack-api
   - class: closing
     doctrine: "what is built"
     shape: "One manifest."
@@ -293,7 +291,6 @@ include:
   fixtureWrite(pairRoot, ".env.test.backend", "DATABASE_URL=postgres://alpha\n");
   fixtureWrite(pairRoot, ".env.test.frontend", "DATABASE_URL=postgres://alpha_fe\n");
   fixtureWrite(pairRoot, "stubs/provider/cassette.json", "{}\n");
-  fixtureWrite(pairRoot, "contracts/stack-api.json", "{}\n");
   fixtureWrite(
     pairRoot,
     "repositories/manifest.yaml",
@@ -386,6 +383,28 @@ try {
   });
 }
 
+/** One `uniqueCaseToken()` call in a child process, with the same pair fixture the lane is driven against. */
+function laneTokenInChild(env) {
+  const script = `
+const lane = await import(process.env.TESTENV_LANE);
+const result = { hasFn: typeof lane.uniqueCaseToken === "function" };
+try {
+  result.first = lane.uniqueCaseToken("Alpha Case", process.env);
+  result.second = lane.uniqueCaseToken("Alpha Case", process.env);
+  result.other = lane.uniqueCaseToken("other", process.env);
+  try { lane.uniqueCaseToken("", process.env); } catch (error) { result.refusal = error.name + ": " + error.message; }
+} catch (error) {
+  result.error = error.name + ": " + error.message;
+}
+console.log(JSON.stringify(result));
+`;
+  return spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+    cwd: CORE_ROOT,
+    encoding: "utf8",
+    env: { ...process.env, ...env, TESTENV_LANE: LANE_LIBRARY },
+  });
+}
+
 test("7. the lane derives the backend Host port from the render through the compose door, caches it per process, and REFUSES with the derivation's sentence when the mapping is unusable", (t) => {
   const live = buildLanePair(t);
   const liveEnv = {
@@ -421,4 +440,28 @@ test("7. the lane derives the backend Host port from the render through the comp
   assert.ok(refused.stderr.includes("LaneRefusal:"), `the lane REFUSES with its own error type: ${refused.stderr}`);
   assert.ok(refused.stderr.includes("the container port of service 'alpha-api' cannot be derived"), `and the sentence is the derivation's own, naming the service: ${refused.stderr}`);
   assert.ok(refused.stderr.includes("no port mapping"), `and it says why: ${refused.stderr}`);
+});
+
+test("8. uniqueCaseToken mints one opaque whitespace-free slug-safe token per call, derived from the run identity and label, and refuses an empty label", (t) => {
+  const live = buildLanePair(t);
+  const env = {
+    PATH: `${live.stubDirectory}${path.delimiter}${process.env.PATH ?? ""}`,
+    TESTENV_PACK: live.pairRoot,
+    RUN_ID: "default",
+    LANE_STUB_LOG: live.log,
+  };
+  delete env.NODE_TEST_CONTEXT;
+
+  const answered = laneTokenInChild(env);
+  assert.equal(answered.status, 0, `uniqueCaseToken ran in the child: ${answered.stderr}`);
+  const result = JSON.parse(answered.stdout);
+  assert.equal(result.hasFn, true, "the lane exports uniqueCaseToken(label, env)");
+  assert.equal(result.error, undefined, `uniqueCaseToken threw: ${result.error}`);
+  for (const token of [result.first, result.second, result.other]) {
+    assert.match(token, /^[a-z0-9-]+$/, `a case token must be whitespace-free and slug-safe: ${JSON.stringify(token)}`);
+  }
+  assert.match(result.first, /^testenv-default-alpha-case-\d+-\d+$/, `the token derives from the run identity and the slugged label: ${result.first}`);
+  assert.notEqual(result.first, result.second, "two calls with the same label must still mint different tokens");
+  assert.notEqual(result.first, result.other, "two labels must mint different tokens");
+  assert.match(result.refusal ?? "", /LaneRefusal: uniqueCaseToken\(\) needs a label/, `an empty label is refused: ${result.refusal}`);
 });

@@ -17,7 +17,7 @@
  * ## The fixture, and why the REAL door is used
  *
  * Every case builds a THROWAWAY SYNTHETIC PAIR under `mkdtempSync(os.tmpdir())` — a real `pack.yaml`
- * with the seven roles, a real manifest, a real git index — and drives the REAL `scripts/compose.sh`
+ * with the six roles, a real manifest, a real git index — and drives the REAL `scripts/compose.sh`
  * with `TESTENV_COMPOSE_RENDER_ONLY=1` and the real `docker compose config --format json` render
  * (`docker compose config` is a client-side render: it starts no container and contacts no daemon).
  * Nothing here stubs the render: the sentence under test is produced by the door's own discovery
@@ -50,7 +50,7 @@ const RUN_ID = "default";
 const BACKEND_SERVICE = "alpha-api";
 const WEB_SERVICE = "alpha-extra";
 
-/** The descriptor: the three classes and the seven roles `scripts/pack.mjs` requires. */
+/** The descriptor: the three classes and the six roles `scripts/pack.mjs` requires. */
 const PACK_YAML = `version: 1
 root: .
 classes:
@@ -66,14 +66,12 @@ classes:
         role: env-backend
       - path: .env.test.frontend
         role: env-frontend
+  - class: boundary
+    doctrine: "the provider stub a case calls"
+    shape: "One stub directory."
+    paths:
       - path: stubs/
         role: stubs-dir
-  - class: boundary
-    doctrine: "the API a case calls"
-    shape: "One document."
-    paths:
-      - path: contracts/stack-api.json
-        role: stack-api
   - class: closing
     doctrine: "what is built"
     shape: "One manifest."
@@ -124,7 +122,6 @@ function buildPair(t, { webPorts }) {
   write(pairRoot, ".env.test.backend", "DATABASE_URL=postgres://alpha\n");
   write(pairRoot, ".env.test.frontend", "DATABASE_URL=postgres://alpha_fe\n");
   write(pairRoot, "stubs/provider/cassette.json", "{}\n");
-  write(pairRoot, "contracts/stack-api.json", "{}\n");
   write(
     pairRoot,
     "repositories/manifest.yaml",

@@ -52,7 +52,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 // ---------------------------------------------------------------------------------------
 
 /** The declared paths of the fixture pair, produced from ONE template so a case moves one of them. */
-function packYaml({ stackApi = "contracts/stack-api.json" } = {}) {
+function packYaml({ stubsDir = "stubs/" } = {}) {
   return `version: 1
 root: .
 classes:
@@ -68,14 +68,12 @@ classes:
         role: env-backend
       - path: .env.test.frontend
         role: env-frontend
-      - path: stubs/
-        role: stubs-dir
   - class: boundary
-    doctrine: "the API a case calls"
-    shape: "One document, one route."
+    doctrine: "the provider stub a case calls"
+    shape: "One stub directory."
     paths:
-      - path: ${stackApi}
-        role: stack-api
+      - path: ${stubsDir}
+        role: stubs-dir
   - class: closing
     doctrine: "what is built"
     shape: "One manifest."
@@ -256,7 +254,6 @@ function buildPair(t, { cases = true } = {}) {
   write(pairRoot, ".env.test.backend", "DATABASE_URL=postgres://backend\n");
   write(pairRoot, ".env.test.frontend", "DATABASE_URL=postgres://frontend\n");
   write(pairRoot, "stubs/provider/cassette.json", "{}\n");
-  write(pairRoot, "contracts/stack-api.json", "{}\n");
   write(
     pairRoot,
     "repositories/manifest.yaml",
@@ -485,9 +482,9 @@ test("S5: a case file that EXISTS but never reads the lane is NOT APT — the fi
 
 test("S3: a pack.yaml role that resolves to no tracked path is NOT APT, naming the declaration", (t) => {
   const pair = buildPair(t);
-  write(pair.pairRoot, "pack.yaml", packYaml({ stackApi: "contracts/does-not-exist.json" }));
+  write(pair.pairRoot, "pack.yaml", packYaml({ stubsDir: "stubs/does-not-exist/" }));
   const result = diagnose(pair);
-  assertNotApt(result, ["contracts/does-not-exist.json", "stack-api"]);
+  assertNotApt(result, ["stubs/does-not-exist/", "stubs-dir"]);
 });
 
 test("S3: a declared path nobody can look inside is NOT MEASURED — naming it, and never NOT APT", (t) => {
@@ -652,7 +649,7 @@ test("S9: --json parses on ONE read of stdout, carries the same verdict, and its
   }
   // The verdict of a NOT APT run is the same word in the other rendering.
   const broken = buildPair(t);
-  write(broken.pairRoot, "pack.yaml", packYaml({ stackApi: "contracts/does-not-exist.json" }));
+  write(broken.pairRoot, "pack.yaml", packYaml({ stubsDir: "stubs/does-not-exist/" }));
   const brokenJson = JSON.parse(diagnose(broken, { argv: ["--json"] }).stdout);
   assert.equal(brokenJson.verdict, "NOT APT");
   assert.ok(brokenJson.counts.failed > 0);
@@ -685,7 +682,7 @@ test("S8: an unknown argument is MISUSE — exit 2, one line on stderr, NOTHING 
 test("S2: doctor writes nothing — the pair's bytes and mtimes are identical before and after", (t) => {
   for (const broken of [false, true]) {
     const pair = buildPair(t);
-    if (broken) write(pair.pairRoot, "pack.yaml", packYaml({ stackApi: "contracts/does-not-exist.json" }));
+    if (broken) write(pair.pairRoot, "pack.yaml", packYaml({ stubsDir: "stubs/does-not-exist/" }));
     const before = fingerprint(pair.pairRoot);
     const result = diagnose(pair);
     assert.equal(fingerprint(pair.pairRoot).join("\n"), before.join("\n"), `a diagnosis is a READ (broken=${broken}): ${result.out}`);
@@ -1040,7 +1037,6 @@ function buildLivePair(t, { lane = ["alpha-db", "alpha-api"] } = {}) {
   write(pairRoot, ".env.test.backend", "DATABASE_URL=postgres://alpha\n");
   write(pairRoot, ".env.test.frontend", "DATABASE_URL=postgres://alpha_fe\n");
   write(pairRoot, "stubs/provider/cassette.json", "{}\n");
-  write(pairRoot, "contracts/stack-api.json", "{}\n");
   write(pairRoot, "scenarios/alpha-agrees.test.mjs", CASE_FILE);
   write(pairRoot, "repositories/manifest.yaml", alphaManifest({ backend, backendSha, frontend, frontendSha, lane }));
   commitAll(pairRoot, "the synthetic pair");

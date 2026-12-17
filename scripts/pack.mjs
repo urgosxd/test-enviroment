@@ -55,7 +55,7 @@
  *
  * A declared path is a VALUE a pair moves; a role is the NAME the machinery asks for it by. So every
  * `- path:` item carries its own `role:` — one key deeper than the dash, which is the shape
- * `scripts/yaml-lite.mjs` was measured to read as more keys of the SAME item — and the seven role
+ * `scripts/yaml-lite.mjs` was measured to read as more keys of the SAME item — and the six role
  * ids are {@link ROLES}: CORE vocabulary, frozen beside {@link CLASSES} and for exactly the same
  * reason. A descriptor supplies a role for its path; it cannot invent one, cannot give two paths the
  * same role, and cannot leave one of the machinery's roles unclaimed. Every one of those three is a
@@ -405,13 +405,14 @@ export const DEFAULT_BASE = BASE_PAIR;
 export const CLASSES = Object.freeze(["stack", "boundary", "closing"]);
 
 /**
- * THE SEVEN PATH ROLES, in the class order above — CORE vocabulary, frozen, for the same reason
+ * THE SIX PATH ROLES, in the class order above — CORE vocabulary, frozen, for the same reason
  * {@link CLASSES} is.
  *
- * A role is how the machinery NAMES a pair path it must read (`stack-api` is the Stack API document,
- * whatever the pair calls it). Without them every consumer spells `contracts/stack-api.json`
- * as a literal, and a pair that moves the file breaks silently — the defect this surface exists to
- * fix. With them a descriptor supplies the path and the machinery never learns the name.
+ * A role is how the machinery NAMES a pair path it must read (the compose entry, the compose dir,
+ * the env files, the stubs dir and the repository manifest, whatever the pair calls them). Without
+ * them every consumer spells a path as a literal, and a pair that moves the file breaks silently —
+ * the defect this surface exists to fix. With them a descriptor supplies the path and the machinery
+ * never learns the name.
  *
  * Roles are GLOBALLY unique, so the lookup key is the role ALONE: a role carries its class with it,
  * and a refusal names the class that declared it. This array is data, so extending the requirement
@@ -423,7 +424,6 @@ export const ROLES = Object.freeze([
   "env-backend",
   "env-frontend",
   "stubs-dir",
-  "stack-api",
   "manifest",
 ]);
 

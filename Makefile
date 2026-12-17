@@ -1,7 +1,7 @@
 # testenv — the recipes behind the six verbs.
 #
 #   ./bin/testenv doctor      answer ONE question: is this pair apt to be run
-#   ./bin/testenv up          bring the stack up and seed its Stack
+#   ./bin/testenv up          bring the stack up and run its one-shots
 #   ./bin/testenv scenario    run the one multi-repository case against it
 #   ./bin/testenv certify     write down what those two proved together, and what they did not
 #   ./bin/testenv citation    decide whether that record may be cited today, and why not if it may not
@@ -153,10 +153,10 @@ PROVIDER_MODE_FILE := $(RUN_WORKDIR)/provider-mode
 # (`up -d --no-deps --force-recreate`). The ONE-SHOT start deliberately does NOT pass it: compose's
 # own `depends_on` conditions are what start and wait on the one-shot's prerequisites.
 #
-# The Stack row is provisioned HERE because `AKS_STACK_ID` names the Stack a request falls back to
-# and does NOT create one: a fresh volume answers `GET /stacks` with `[]`, and the frontend then
-# refuses an ingest with `400 unknown_stack`. `seed-stack.mjs` is idempotent, so a normal bring-up
-# needs no manual step.
+# THE PAIR SEEDS ITSELF, AGNOSTICALLY: the one-shots a pair declares in its collector run to
+# completion BEFORE the lane, and a one-shot that exits non-zero fails `up` with its own exit code.
+# That is the whole mechanism — the core runs the pair's one-shots and never interprets their result;
+# it provisions no product entity and writes no identity file.
 up: repos
 	@mkdir -p $(RUN_WORKDIR)/sources $(RUN_WORKDIR)/misses $(RUN_ARTIFACTS_PATH)
 	@printf 'mode=%s\nmax_requests=%s\n' "$${PROVIDER_MODE_REQUEST:-stub}" "$${REAL_MAX_REQUESTS:-20}" > $(PROVIDER_MODE_FILE)
@@ -187,24 +187,7 @@ up: repos
 				COMPOSE='$(COMPOSE)' ./scripts/wait-healthy.sh "$${service}" $(HEALTH_TIMEOUT) || exit 1; \
 			fi; \
 		done
-	@# THE STACK API DOCUMENT IS THE PAIR'S, so WHERE it is comes from the descriptor: `pack.yaml`
-	@# declares it for the `stack-api` role and `scripts/pack-path.mjs --shell` prints the block this
-	@# recipe `eval`s. The assignment is CHECKED rather than bare, because `eval` of an empty string
-	@# SUCCEEDS: a descriptor that cannot answer aborts the recipe with its own sentence and exit 1.
-	@# SEEDING IS AN HTTP CALL FROM THE HOST against the backend's Stack API, at the run's published
-	@# loopback port (`127.0.0.1:${RUN_BACKEND_PORT}`): no `compose exec`, no `node` required inside any
-	@# container, and no frontend service needed. Only STDOUT is captured into STACK_ID — the script's
-	@# stderr passes through so the operator sees the HTTP response it names. A non-zero exit, an empty
-	@# STACK_ID or one bearing whitespace FAILS here, names what it got, and NEVER writes stack-id.txt;
-	@# the file is written only after both guards pass.
-	@pair_paths="$$(node $(CURDIR)/scripts/pack-path.mjs --shell)" || { echo "up: the pair descriptor cannot answer; nothing may proceed" >&2; exit 1; }; \
-		eval "$${pair_paths}"; \
-		STACK_ID="$$(STACK_API_DECLARATION="$$(cat "$${PAIR_PATH_STACK_API}")" INGEST_API_BASE_URL="http://127.0.0.1:$${RUN_BACKEND_PORT}" SEEDER_OUTPUT_FILE="$${RUN_WORKDIR}/one-shot.log" node scripts/seed-stack.mjs)"; \
-		seed_code=$$?; \
-		if [ "$${seed_code}" -ne 0 ]; then echo "up: seeding the Stack failed: seed-stack exited $${seed_code}; leaving $(RUN_ARTIFACTS_PATH)/stack-id.txt unchanged" >&2; exit 1; fi; \
-		case "$${STACK_ID}" in ""|*[[:space:]]*) echo "up: seed-stack answered an unusable Stack id (got: '$${STACK_ID}'); leaving $(RUN_ARTIFACTS_PATH)/stack-id.txt unchanged" >&2; exit 1;; esac; \
-		printf '%s\n' "$${STACK_ID}" > $(RUN_ARTIFACTS_PATH)/stack-id.txt; \
-		echo "up: Stack $${STACK_ID} (seeded or already present) in $(RUN_ARTIFACTS_PATH)/stack-id.txt"
+	@echo "up: run $(RUN_PROJECT) — artifacts in $(RUN_ARTIFACTS_PATH)"
 	@echo "up: OPEN target — AKS_API_KEY is empty; the graph and MCP routes need no key"
 
 # Clone mode materializes the declared refs into `runs/<run>/repos/<name>`. In working-tree mode

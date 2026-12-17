@@ -226,7 +226,7 @@ test("S2: the reader reads every verdict the writer writes, and refuses the ones
 });
 
 // ---------------------------------------------------------------------------------------
-// S2 — the path: ONE resolver, and the record lands beside `stack-id.txt`
+// S2 — the path: ONE resolver, and the record lands in the run's own artifact directory
 // ---------------------------------------------------------------------------------------
 
 test("S2: the default lane's record resolves to the run's UN-STAMPED artifact directory, as `profile()` derives it", () => {
@@ -239,7 +239,7 @@ test("S2: the default lane's record resolves to the run's UN-STAMPED artifact di
     path.resolve(REPO_ROOT, derived.RUN_ARTIFACTS_PATH),
     `the record resolves to ${resolved}, and profile() names ${derived.RUN_ARTIFACTS_PATH} as the directory the run CREATES`,
   );
-  // The place `up` writes `stack-id.txt` into — not the per-invocation `<UTC stamp>/` the JUnit report
+  // The run's own artifact directory — not the per-invocation `<UTC stamp>/` the JUnit report
   // lands in, which the next invocation could never find.
   assert.equal(
     path.basename(resolved),

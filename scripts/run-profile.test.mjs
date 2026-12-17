@@ -461,7 +461,7 @@ after(() => {
 
 /**
  * A minimal pair whose manifest is `PAIR`'s own vocabulary: the CLI reads it through `pairView()`, and
- * `pack.yaml` declares the seven roles `scripts/pack.mjs` requires, tracked in the pair's index.
+ * `pack.yaml` declares the six roles `scripts/pack.mjs` requires, tracked in the pair's index.
  */
 (function buildCliPair() {
   const write = (relative, content) => {
@@ -486,14 +486,12 @@ classes:
         role: env-backend
       - path: .env.test.frontend
         role: env-frontend
+  - class: boundary
+    doctrine: "the provider stub a case calls"
+    shape: "One stub directory."
+    paths:
       - path: stubs/
         role: stubs-dir
-  - class: boundary
-    doctrine: "the API a case calls"
-    shape: "One document."
-    paths:
-      - path: contracts/stack-api.json
-        role: stack-api
   - class: closing
     doctrine: "what is built"
     shape: "One manifest."
@@ -507,7 +505,6 @@ classes:
   write(".env.test.backend", "DATABASE_URL=postgres://fixture\n");
   write(".env.test.frontend", "DATABASE_URL=postgres://fixture\n");
   write("stubs/provider/cassette.json", "{}\n");
-  write("contracts/stack-api.json", "{}\n");
   write(
     "repositories/manifest.yaml",
     `version: 1

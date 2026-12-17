@@ -1095,7 +1095,7 @@ test("the scenario artifact is the most recent scenario-*.xml under the run's ar
   writeFileSync(path.join(older, "scenario-all-junit.xml"), "<testsuite name=\"scenarios\"/>\n");
   writeFileSync(path.join(newer, "scenario-all-junit.xml"), "<testsuite name=\"scenarios\"><testcase/></testsuite>\n");
   // A file that is NOT the runner's report is not a candidate, whatever its name.
-  writeFileSync(path.join(newer, "stack-id.txt"), "11111111-1111-1111-1111-111111111111\n");
+  writeFileSync(path.join(newer, "scenario-status.json"), "{\"verdict\":\"green\"}\n");
   utimesSync(path.join(older, "scenario-all-junit.xml"), new Date("2026-01-01T00:00:00Z"), new Date("2026-01-01T00:00:00Z"));
   utimesSync(path.join(newer, "scenario-all-junit.xml"), new Date("2026-01-02T00:00:00Z"), new Date("2026-01-02T00:00:00Z"));
 

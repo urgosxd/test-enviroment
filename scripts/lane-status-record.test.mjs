@@ -241,8 +241,8 @@ test("7. the resolver answers the run's UN-STAMPED artifact directory, as profil
       path.join(REPO_ROOT, derived.RUN_ARTIFACTS_PATH),
       `the resolver answered ${resolved}, and profile() names ${derived.RUN_ARTIFACTS_PATH} for RUN_ID '${runId}'`,
     );
-    // The record must land BESIDE `stack-id.txt`, which `up` writes into the run's own project
-    // directory — not inside a per-invocation `<UTC stamp>/`, which is where the JUnit report goes.
+    // The record must land in the run's own project directory — not inside a per-invocation
+    // `<UTC stamp>/`, which is where the JUnit report goes.
     assert.equal(
       path.basename(resolved),
       derived.RUN_PROJECT,
@@ -251,7 +251,7 @@ test("7. the resolver answers the run's UN-STAMPED artifact directory, as profil
     assert.doesNotMatch(
       path.basename(resolved),
       /^\d{8}T\d{6}Z$/,
-      `the resolution carries a UTC stamp (${path.basename(resolved)}): the record would land inside a report directory instead of beside stack-id.txt`,
+      `the resolution carries a UTC stamp (${path.basename(resolved)}): the record would land inside a report directory instead of the run's artifact directory`,
     );
   }
 

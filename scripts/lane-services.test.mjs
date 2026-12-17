@@ -81,7 +81,7 @@ function write(root, relative, content) {
   writeFileSync(file, content);
 }
 
-/** The descriptor: the three classes and the seven roles `scripts/pack.mjs` requires. */
+/** The descriptor: the three classes and the six roles `scripts/pack.mjs` requires. */
 function packYaml() {
   return `version: 1
 root: .
@@ -98,14 +98,12 @@ classes:
         role: env-backend
       - path: .env.test.frontend
         role: env-frontend
+  - class: boundary
+    doctrine: "the provider stub a case calls"
+    shape: "One stub directory."
+    paths:
       - path: stubs/
         role: stubs-dir
-  - class: boundary
-    doctrine: "the API a case calls"
-    shape: "One document."
-    paths:
-      - path: contracts/stack-api.json
-        role: stack-api
   - class: closing
     doctrine: "what is built"
     shape: "One manifest."
@@ -292,7 +290,6 @@ function buildPair(t, { lane = LANE, collector = COLLECTOR, rendered = RENDERED,
   write(pairRoot, ".env.test.backend", "DATABASE_URL=postgres://alpha\n");
   write(pairRoot, ".env.test.frontend", "DATABASE_URL=postgres://alpha_fe\n");
   write(pairRoot, "stubs/provider/cassette.json", "{}\n");
-  write(pairRoot, "contracts/stack-api.json", "{}\n");
   write(pairRoot, "repositories/manifest.yaml", manifestYaml({ backendPath, frontendPath, backendSha, frontendSha, lane, collector }));
   commitAll(pairRoot, "the synthetic pair");
 

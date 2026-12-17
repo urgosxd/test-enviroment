@@ -20,8 +20,8 @@ record may still be cited. The ladder that used to be here is preserved at
 The CORE is this repository. The PAIR is a **separate git repository cloned BESIDE it** —
 `/home/urgosxd/Desktop/ofk/pairs/llmwiki-agentdoc` in this workspace — and this tree tracks no byte of
 it. Preserve that boundary: everything the stack is made of (the compose entry, the includes, the env
-files, the repository manifest, the provider stub with its cassettes, the Stack API document) belongs
-to the pair, and everything that decides HOW it is run belongs here.
+files, the repository manifest, the provider stub with its cassettes) belongs to the pair, and
+everything that decides HOW it is run belongs here.
 
 **A case is a file of the PAIR**, under its own `scenarios/<contrato>.test.mjs`. `scenario` resolves
 that directory through the pair selector (`resolvePairRoot()` in `scripts/pack.mjs`), runs the case
@@ -49,7 +49,8 @@ rules can only answer for a layout that has them.
   `certify`, `citation` and `down`; the `Makefile` holds exactly the recipes they call. The number is
   not free: a new verb is a decision about what this repository is, not a convenience, and each of
   the six exists to answer a question the other five cannot — `doctor` (is this pair apt to be run,
-  answered BEFORE anything starts), `up` (is the stack healthy, and is the Stack seeded), `scenario`
+  answered BEFORE anything starts), `up` (bring the stack up, run the pair's one-shots, and is it
+  healthy — the core seeds nothing), `scenario`
   (do the two products agree on the one flow — the cases live in the PAIR and are discovered there),
   `certify` (which bytes of which two components did that, and can an image prove it came from them),
   `citation` (may that record be cited TODAY), `down` (stop without destroying a schema). The sixth
@@ -73,16 +74,25 @@ rules can only answer for a layout that has them.
 - **Readiness is Docker's health status**, through `scripts/wait-healthy.sh`. No sleeps, and no
   "started, therefore ready".
 - **The pair's descriptor is read, never spelled.** `scripts/pack.mjs` declares the role vocabulary
-  (the seven roles) and the class ids (the three classes); the pair's `pack.yaml` supplies the paths.
+  (the six roles) and the class ids (the three classes); the pair's `pack.yaml` supplies the paths.
   The two move together, by hand, in one commit. A declared path that resolves to no tracked path
   fails closed.
+- **The pair seeds itself; the core seeds nothing.** The one-shots a pair declares in its manifest's
+  `collector` run to completion before the lane, each one's combined output is captured in
+  `workdir/<run>/one-shot.log` for the operator, and a non-zero exit fails `up` with that one-shot's
+  own exit code. That is the agnostic mechanism: the pair seeds whatever it wants through a one-shot,
+  and the core runs it to completion and never interprets its result. The core writes no identity
+  file — the run identity is already `RUN_ID` / `RUN_PROJECT` and the artifact directory. A case that
+  needs an identifier it created creates it over its own HTTP using the lane's opaque
+  `uniqueCaseToken(label, env)`.
 - **A component's git index must be readable.** `scripts/pack.mjs` resolves declarations against
   `git ls-files`; this checkout and the pair both need a readable index on the host.
 
 ## Evidence of a run
 
-A successful bring-up writes the seeded Stack id to `artifacts/<run>/stack-id.txt`; the scenario
-writes the runner's own JUnit report to `artifacts/<run>/<UTC stamp>/scenario-<label>-junit.xml` —
+`up` writes no identity file: the run identity is the derived project name (`RUN_PROJECT`) and its
+artifact directory `artifacts/<run>/`. The scenario writes the runner's own JUnit report to
+`artifacts/<run>/<UTC stamp>/scenario-<label>-junit.xml` —
 `<label>` is `all` for every case and the case's name for one — red runs included. `<run>` is the
 DERIVED project name, not the `--run-id` value as typed (`--run-id freeze` derives `testenv-freeze-48`).
 Both are gitignored output.

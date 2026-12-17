@@ -26,7 +26,7 @@ They are stated, with this pair's own facts, in the pair's `AGENTS.md` — the d
 five rules this file used to carry. In one line each, because the map should not point at nothing: assert
 what a consumer sees (never internal storage); a negative case asserts the error AND that nothing was
 written; no sleeps, bounded polls that expire naming the last state they saw; own your state with a
-unique Stack; roles in the machinery, product names in the case.
+opaque per-case token (`uniqueCaseToken`); roles in the machinery, product names in the case.
 
 ## Where the evidence lands
 

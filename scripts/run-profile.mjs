@@ -282,7 +282,7 @@ function tokenOf(raw, pair) {
  *
  * Never compose this path anywhere else: take `RUN_ARTIFACTS_PATH` (creation target) or
  * `RUN_ARTIFACTS` (the directory that exists) from {@link profile} instead. Appending a further
- * subpath to one of those values — `${RUN_ARTIFACTS_PATH}/stack-id.txt` — is NOT a second
+ * subpath to one of those values — `${RUN_ARTIFACTS_PATH}/scenario-status.json` — is NOT a second
  * derivation and is expected.
  *
  * @param {string} runId - the run identity; unset/empty/`default` is the single-run alias.

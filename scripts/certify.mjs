@@ -289,7 +289,7 @@ export const NOT_COVERED = Object.freeze([
   },
   {
     id: "contracts",
-    text: "the components' contracts (the MCP tool set, the env contract, the Stack API) — nothing here compares a declaration with what is actually served",
+    text: "the components' contracts (the MCP tool set, the env contract) — nothing here compares a declaration with what is actually served",
   },
   {
     // A BROWSER CASE IS A CASE: the lane runs `node:test` files and Playwright is a Node library, so a
@@ -705,7 +705,7 @@ function recordText(record) {
  * The runner writes `scenario-<label>-junit.xml` into the run's artifact directory
  * (`scenarios/lib/lane.mjs`), one `<stamp>/` subdirectory per invocation, so "the one this run
  * produced" is the newest candidate by mtime with the name by way of a tie-break. Nothing else in
- * that directory is a candidate — a `stack-id.txt` is not a report — and a run that produced none
+ * that directory is a candidate — a status record or a log is not a report — and a run that produced none
  * answers `null`, which the caller turns into a refusal rather than into a record with no evidence.
  *
  * @param {{root?: string, artifactsPath?: string}} [options] `root` and the run's artifact directory,

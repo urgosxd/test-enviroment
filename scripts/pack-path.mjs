@@ -14,7 +14,7 @@
  *
  * ## What it prints
  *
- * One assignment per role, for EVERY one of the seven, preceded by the pair root the run selected:
+ * One assignment per role, for EVERY one of the six, preceded by the pair root the run selected:
  *
  *   PAIR_ROOT='.'
  *   PAIR_PATH_COMPOSE_DIR='compose/'
@@ -35,7 +35,7 @@
  * and nothing in a value can end the quoting early.
  *
  *   eval "$(node scripts/pack-path.mjs --shell)"
- *   node scripts/some-consumer.mjs "${PAIR_ROOT}/${PAIR_PATH_STACK_API}"
+ *   node scripts/some-consumer.mjs "${PAIR_ROOT}/${PAIR_PATH_COMPOSE_FILE}"
  *
  * It deliberately does not `export`: these are values a script uses to NAME something it reads, not
  * variables handed to a container, so they are not part of any command's environment contract.

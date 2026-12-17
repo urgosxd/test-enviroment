@@ -33,14 +33,12 @@ classes:
         role: env-backend
       - path: .env.test.frontend
         role: env-frontend
+  - class: boundary
+    doctrine: "the provider stub a case calls"
+    shape: "One stub directory."
+    paths:
       - path: stubs/
         role: stubs-dir
-  - class: boundary
-    doctrine: "the API a case calls"
-    shape: "One document."
-    paths:
-      - path: contracts/stack-api.json
-        role: stack-api
   - class: closing
     doctrine: "what is built"
     shape: "One manifest."
@@ -80,7 +78,6 @@ function buildPair(t, { webPorts }) {
   write(pairRoot, ".env.test.backend", "ALPHA_BACKEND=ok\n");
   write(pairRoot, ".env.test.frontend", "ALPHA_FRONTEND=ok\n");
   write(pairRoot, "stubs/provider/README.md", "stub\n");
-  write(pairRoot, "contracts/stack-api.json", "{}\n");
   write(pairRoot, "repositories/manifest.yaml", `version: 1
 lane: [alpha-db, ${BACKEND_SERVICE}, ${API_SERVICE}, ${WEB_SERVICE}]
 collector: [alpha-db, ${BACKEND_SERVICE}, alpha-migrate, ${API_SERVICE}, ${WEB_SERVICE}]

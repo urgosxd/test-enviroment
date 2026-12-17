@@ -338,7 +338,7 @@ function writeInto(root, relative, content) {
   writeFileSync(file, content);
 }
 
-/** The descriptor `scripts/pack.mjs` requires: the three classes and the seven roles. */
+/** The descriptor `scripts/pack.mjs` requires: the three classes and the six roles. */
 function fixturePackYaml() {
   return `version: 1
 root: .
@@ -355,14 +355,12 @@ classes:
         role: env-backend
       - path: .env.test.frontend
         role: env-frontend
+  - class: boundary
+    doctrine: "the provider stub a case calls"
+    shape: "One stub directory."
+    paths:
       - path: stubs/
         role: stubs-dir
-  - class: boundary
-    doctrine: "the API a case calls"
-    shape: "One document."
-    paths:
-      - path: contracts/stack-api.json
-        role: stack-api
   - class: closing
     doctrine: "what is built"
     shape: "One manifest."
@@ -393,7 +391,6 @@ function buildVolumePair(t, { backendKey, backendVolume, frontendKey, frontendVo
   writeInto(pairRoot, ".env.test.backend", "DATABASE_URL=postgres://fixture\n");
   writeInto(pairRoot, ".env.test.frontend", "DATABASE_URL=postgres://fixture_fe\n");
   writeInto(pairRoot, "stubs/provider/cassette.json", "{}\n");
-  writeInto(pairRoot, "contracts/stack-api.json", "{}\n");
   writeInto(
     pairRoot,
     "repositories/manifest.yaml",

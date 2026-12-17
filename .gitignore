@@ -1,7 +1,7 @@
 # Output, never source. Every pattern here must describe something THIS clone produces.
 
-# Collected run output: the seeded Stack id and the scenario's own JUnit report. `up` and
-# `scenario` write here, per run id.
+# Collected run output: the scenario's own JUnit report and the run's status record. `scenario`
+# writes here, per run id.
 artifacts/
 
 # Node dependency trees, at every depth a case or a script could grow one.

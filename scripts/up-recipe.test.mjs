@@ -280,7 +280,7 @@ test("S4/D1: the up recipe truncates one-shot.log before the one-shot loop and a
   assert.notEqual(
     truncateAt,
     -1,
-    `the up recipe must TRUNCATE $(RUN_WORKDIR)/one-shot.log before the one-shot loop so a run never reads the previous run's seeder output (recipe: ${body.join("\n")})`,
+    `the up recipe must TRUNCATE $(RUN_WORKDIR)/one-shot.log before the one-shot loop so a run never reads the previous run's one-shot output (recipe: ${body.join("\n")})`,
   );
   assert.match(
     body[truncateAt],

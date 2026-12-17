@@ -100,7 +100,7 @@
  * cannot tell a case that FAILED from an invocation that was wrong — and reading the first as the
  * second tells a developer to fix their typing when the code is what broke. So every outcome that
  * reached the lane writes {@link writeScenarioStatus}'s record into the run's own artifact
- * directory, BESIDE `stack-id.txt` and never inside a per-invocation stamp, and carries the VERDICT
+ * directory, never inside a per-invocation stamp, and carries the VERDICT
  * (`green` / `red` / `refused`) next to the runner's OWN exit code — a bare number could not keep a
  * refusal at 2 while a RED run becomes 1.
  *
@@ -114,11 +114,7 @@ import { mkdirSync, readdirSync, renameSync, statSync, writeFileSync } from "nod
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-// The Stack API's ONE reader, imported from the program that also runs inside the `server` container:
-// the route, the body's member names, the id member and the statuses below are READ, never spelled here,
-// so a swap edits `contracts/stack-api.json` and neither this CORE library nor that program.
-import { loadStackApi } from "../../scripts/seed-stack.mjs";
-import { resolvePairPath, resolvePairRoot } from "../../scripts/pack.mjs";
+import { resolvePairRoot } from "../../scripts/pack.mjs";
 import { pairView } from "../../scripts/pair.mjs";
 import { COMPOSE_NOT_MEASURED_PREFIX, deriveContainerPorts, profile, REPO_ROOT } from "../../scripts/run-profile.mjs";
 
@@ -128,8 +124,8 @@ export const CASE_SUFFIX = ".test.mjs";
 /**
  * The PAIR-side subdirectory the cases live in, and WHY it is a constant of THIS repository.
  *
- * It is deliberately not an eighth path role in the pair's `pack.yaml`: the role vocabulary is CLOSED
- * at the seven `scripts/pack.mjs` declares, and a role is a path the PAIR declares and this repository
+ * It is deliberately not a path role in the pair's `pack.yaml`: the role vocabulary is CLOSED
+ * at the six `scripts/pack.mjs` declares, and a role is a path the PAIR declares and this repository
  * resolves — a case directory is neither. It travels WITH the pair by construction (it is a
  * subdirectory of the selected pair root), so no descriptor has to declare it and no pair has to
  * change to hold cases. The directory is derived, never typed: {@link resolvePairRoot} answers the
@@ -993,70 +989,32 @@ export function sql(role, query, options = {}) {
 }
 
 // ---------------------------------------------------------------------------------------
-// uniqueStack: a Stack no other case shares
+// uniqueCaseToken: an opaque, per-case token derived from the run identity
 // ---------------------------------------------------------------------------------------
 
-/** Case-local counter, so two stacks asked for with the SAME label are still different. */
-let stackCounter = 0;
+/** Case-local counter, so two tokens asked for with the SAME label are still different. */
+let caseTokenCounter = 0;
 
 /**
- * The Stack API as DECLARED, read through the ONE parser `scripts/seed-stack.mjs` exports.
+ * ONE opaque, whitespace-free, slug-safe token unique to this run, this label and this call.
  *
- * The library and the seeding program are the two readers of the Stack API document, and they share
- * the parser precisely so they cannot drift: a route corrected in the document is corrected on both
- * sides, and neither can call a route the other does not know.
+ * The core does not know what a case uses the token for — a domain, an id, a folder name — and it
+ * issues no HTTP and reads no declaration to mint it. It is derived only from the run identity the
+ * core already owns: the run token, the slugged label, this process's pid and a module counter.
  *
- * WHERE the document is, is asked HERE and passed in: `scripts/seed-stack.mjs` travels to the
- * container on STDIN, so it cannot resolve a relative import at all (T4's finding), and the pair
- * descriptor's `stack-api` role is this library's to ask — through the JOINED door, because the
- * document lives inside the pair directory.
+ * The counter is the per-process uniqueness AND the reading of a failure: it is in the token, so a
+ * red artifact names exactly which entity the case created.
  *
- * A missing or malformed declaration is a REFUSAL naming the file — thrown, because a library has no
- * exit code — and never a default: a guessed route would create a Stack nobody declared and the case
- * would fail somewhere else entirely, with an answer that points at the wrong thing.
- *
- * The wrapper adds CONTEXT and never a second claim: the reader's own refusals already end with
- * "Nothing was started", so appending it here again read as
- * `... Nothing was started.. Nothing was started`. The claim is stated ONCE — by the cause when the
- * cause makes it, by this line only for the failure that arrives without one (a file that exists but
- * cannot be read escapes the reader as a bare filesystem error).
- *
- * @returns {{list?: object, create: object}}
- */
-function stackApi() {
-  try {
-    return loadStackApi(path.join(REPO_ROOT, resolvePairPath("stack-api")));
-  } catch (error) {
-    const cause = error instanceof Error ? error.message : String(error);
-    const claim = /nothing was started/i.test(cause) ? "" : ". Nothing was started";
-    throw new LaneRefusal(
-      `the Stack API declaration could not be read (the \`stack-api\` role of the pair descriptor): ${cause}${claim}`,
-    );
-  }
-}
-
-/**
- * The IDENTITY of a per-case Stack, minted without touching the lane: a domain unique to this run,
- * this label and this call.
- *
- * Why a DOMAIN and not an id: the backend mints Stack ids (the create route answers success with one,
- * and `scripts/seed-stack.mjs` is this repository's program that does exactly that). A library that
- * invented an id would be lying about who owns the primary key — so it mints the identity the backend
- * KEYS on, and {@link uniqueStack} turns it into an id through the route that owns the creation. The
- * member NAMES are the declaration's (`contracts/stack-api.json`, `create.body`), so this object is
- * the create request's body as declared, with one value for both members.
- *
- * @param {string} label - what the case calls itself, so a Stack in the database names its case
+ * @param {string} label - what the case calls itself, so the created entity names its case
  * @param {NodeJS.ProcessEnv} [env]
- * @returns {Record<string, string>} the declared `create.body` member names, both the minted domain
+ * @returns {string} one opaque slug-safe token
  */
-export function uniqueStackIdentity(label, env = process.env) {
+export function uniqueCaseToken(label, env = process.env) {
   if (typeof label !== "string" || label.trim() === "") {
-    throw new LaneRefusal("uniqueStackIdentity() needs a label: a Stack in the database must name its case");
+    throw new LaneRefusal("uniqueCaseToken() needs a label: an entity a case creates must name its case");
   }
-  const api = stackApi();
   const map = endpoints(env);
-  stackCounter += 1;
+  caseTokenCounter += 1;
   const token = String(map.runId)
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
@@ -1067,56 +1025,7 @@ export function uniqueStackIdentity(label, env = process.env) {
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 40);
-  // The counter is the per-process uniqueness AND the reading of a failure: it is in the domain, so a
-  // red artifact names exactly which Stack the case created.
-  const domain = `testenv-${token}-${slug}-${process.pid}-${stackCounter}`;
-  return { [api.create.body.name_field]: domain, [api.create.body.domain_field]: domain };
-}
-
-/**
- * Create (or find) a Stack for THIS case and return its id.
- *
- * Two cases never share a Stack: the domain is unique per process and per call, so a case's writes
- * cannot leak into another case's assertions, and a re-run does not inherit the previous run's rows.
- * The declared CONFLICT status is not a failure — it means the domain already exists, and the listing
- * is then the authority (the same rule `scripts/seed-stack.mjs` applies, for the same reason). The
- * `list` part is OPTIONAL in the declaration: a declaration without one never has its absent route
- * dereferenced, and a create CONFLICT with no declared `list` fails with a sentence naming the absent
- * part rather than guessing a route.
- *
- * Every part of the call — the verb, the route, the body's member names, the id member and the two
- * statuses — comes from `contracts/stack-api.json`, which `scripts/seed-stack.mjs` also reads: this
- * library used to be the second copy of that route.
- *
- * @param {string} label
- * @param {{env?: NodeJS.ProcessEnv, baseUrl?: string}} [options]
- * @returns {Promise<string>} the Stack id
- */
-export async function uniqueStack(label, options = {}) {
-  const api = stackApi();
-  const identity = uniqueStackIdentity(label, options.env ?? process.env);
-  const domain = identity[api.create.body.domain_field];
-  const created = await http("backend", api.create.method, api.create.path, identity, options);
-  const createdId = created.json?.[api.create.id_field];
-  if (created.status === api.create.ok_status && typeof createdId === "string" && createdId !== "") return createdId;
-  if (created.status === api.create.conflict_status) {
-    if (api.list === undefined) {
-      throw new Error(
-        `uniqueStack could not resolve "${domain}": the route answered ${api.create.conflict_status}, and the Stack API declaration has no 'list' part to resolve it with (no listing route is guessed)`,
-      );
-    }
-    const listed = await http("backend", api.list.method, api.list.path, undefined, options);
-    const listedId = (Array.isArray(listed.json) ? listed.json.find((stack) => stack?.[api.list.domain_field] === domain) : undefined)?.[
-      api.create.id_field
-    ];
-    if (typeof listedId === "string" && listedId !== "") return listedId;
-    throw new Error(
-      `uniqueStack could not resolve "${domain}": the route answered ${api.create.conflict_status}, and the listing does not show it (HTTP ${listed.status})`,
-    );
-  }
-  throw new Error(
-    `uniqueStack could not create a Stack for "${domain}": HTTP ${created.status} ${JSON.stringify(String(created.text ?? "").slice(0, 300))}`,
-  );
+  return `testenv-${token}-${slug}-${process.pid}-${caseTokenCounter}`;
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1187,7 +1096,7 @@ const SCENARIO_VERDICTS = ["green", "red", "refused"];
 
 /**
  * The run's UN-STAMPED artifact directory — the directory the Makefile calls
- * `$(RUN_ARTIFACTS_PATH)`, the one `up` writes `stack-id.txt` into.
+ * `$(RUN_ARTIFACTS_PATH)`, where the run's status record and other per-run files land.
  *
  * Derived from the SAME single source of truth the Makefile reads (`scripts/run-profile.mjs`'s
  * `profile()`), never composed here and never reused from {@link artifactDirectory}: that one answers
