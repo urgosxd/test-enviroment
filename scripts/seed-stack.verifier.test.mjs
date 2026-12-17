@@ -59,8 +59,8 @@ test("S4 PROBE: seed block preserves declaration bytes through shell quoting and
   const b0 = body.findIndex((l) => !l.trimStart().startsWith("@#") && l.includes("pack-path.mjs --shell"));
   const b1 = body.findIndex((l, i) => i > b0 && l.includes('echo "up: Stack'));
   const decl = '{\n  "version": 1,\n  "q": "he said \\"hi\\" $HOME `x`",\n  "stack_api": {}\n}\n';
-  const dir = mkdtempSync(path.join(SCRATCH, "b-")); const art = path.join(dir, "a"); const bin = path.join(dir, "bin");
-  mkdirSync(art, { recursive: true }); mkdirSync(bin, { recursive: true });
+  const dir = mkdtempSync(path.join(SCRATCH, "b-")); const art = path.join(dir, "a"); const bin = path.join(dir, "bin"); const workdir = path.join(dir, "w");
+  mkdirSync(art, { recursive: true }); mkdirSync(bin, { recursive: true }); mkdirSync(workdir, { recursive: true });
   const declFile = path.join(dir, "decl.json"); writeFileSync(declFile, decl);
   writeFileSync(path.join(art, "stack-id.txt"), "old-id\n");
   const log = path.join(dir, "log");
@@ -73,9 +73,10 @@ exit 64
 `);
   chmodSync(path.join(bin, "node"), 0o755);
   const shell = body.slice(b0, b1 + 1).join("\n").replace(/^\t*@/, "").replaceAll("$$", "$")
-    .replaceAll("$(CURDIR)", REPO_ROOT).replaceAll("$(RUN_ARTIFACTS_PATH)", `'${art}'`).replace(/\\\s*$/, "");
+    .replaceAll("$(CURDIR)", REPO_ROOT).replaceAll("$(RUN_ARTIFACTS_PATH)", `'${art}'`)
+    .replaceAll("$(RUN_WORKDIR)", `'${workdir}'`).replace(/\\\s*$/, "");
   const r = spawnSync("bash", ["-c", shell], { cwd: dir, encoding: "utf8",
-    env: { PATH: `${bin}:${process.env.PATH}`, RUN_BACKEND_PORT: "4321", STUB_DECL: declFile, STUB_LOG: log, STUB_CODE: "1" } });
+    env: { PATH: `${bin}:${process.env.PATH}`, RUN_BACKEND_PORT: "4321", RUN_WORKDIR: workdir, STUB_DECL: declFile, STUB_LOG: log, STUB_CODE: "1" } });
   assert.equal(r.status, 1);
   assert.equal(readFileSync(path.join(art, "stack-id.txt"), "utf8"), "old-id\n", "a failed seed must not overwrite stack-id.txt");
   // $(cat …) strips trailing newlines, so the declaration arrives without them; the bytes inside are what must survive.

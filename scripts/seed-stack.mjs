@@ -16,6 +16,16 @@
  * CONFLICT status for a domain that already exists, which this script treats as "already seeded" and
  * resolves by reading the listing.
  *
+ * ## WHERE the Stack id comes from: the SEEDER first, the declared list only as a fallback
+ *
+ * A multi-tenant backend cannot honestly declare a `list` route reachable without an already selected
+ * tenant, so the ids the seeder produced are the primary source: `STACK_IDS_FILE` (a JSON object
+ * `{slug: id}`) when set, else the LAST `MENTRA_TENANT_IDS=` line in `SEEDER_OUTPUT_FILE` (the `up`
+ * recipe's captured one-shot output). The configured domain is `SEED_STACK_DOMAIN` (default
+ * `testenv`). With seeder ids NO HTTP request is made. A seeder source that is set but defective
+ * refuses and never falls through; the declared `list` route is used only when the contract declares
+ * one AND no seeder ids exist; otherwise the program refuses naming BOTH missing facts.
+ *
  * ## The route is the PAIR'S DECLARATION, not a literal here
  *
  * The verbs, the two paths, the create body's member names, the id member and the three statuses used
@@ -23,7 +33,9 @@
  * so a swap had to edit the machinery to call a different backend. They now live in ONE pair-side
  * document — the `stack-api` role of the pair descriptor, inside the pair directory (`T4` moved it
  * there beside the MCP snapshot) — read by the ONE parser below; the lane library imports that parser.
- * Nothing was redesigned: every value declared there is what the two call sites did before the move.
+ * `list` is OPTIONAL there (only `create` is required), because a pair without an honest listing
+ * still has to satisfy the contract. Nothing was redesigned: every value declared there is what the
+ * two call sites did before the move.
  *
  * ## How the declaration reaches the HOST program
  *
@@ -31,7 +43,8 @@
  * API at `INGEST_API_BASE_URL` — the host-reachable published loopback port the run derived. It used to
  * run INSIDE the frontend container through `docker compose exec … node --input-type=module`, which
  * assumed `node` exists in that container (an nginx-on-80 frontend has none) and forced the caller to
- * capture stderr into the Stack id. Seeding needs no container: it is one HTTP call.
+ * capture stderr into the Stack id. Seeding needs no container: with seeder ids it is a pure file
+ * read, and otherwise it is one HTTP call.
  *
  * The caller still SENDS the declaration as ONE variable, `STACK_API_DECLARATION`, whose VALUE IS THE
  * DOCUMENT'S BYTES — because the pair's tree is not necessarily mounted where a consumer runs and
@@ -111,14 +124,15 @@ function parseJsonDocument(text, source) {
   }
 }
 
-/** One of the two declared parts, or a refusal naming the part. */
-function declaredPart(api, name, source, text, from) {
+/** One of the declared parts, or a refusal naming the part. */
+function declaredPart(api, name, source, text, from, required) {
   const part = api[name];
   if (part === undefined) {
+    const what = required ? `the document declares the '${name}' part` : `'stack_api.${name}' is required`;
     throw refusalAt(
       source,
       lineFrom(text, from, name),
-      `'stack_api.${name}' is not declared — the document declares BOTH the 'list' and the 'create' part, and a reader that guessed the missing one would call a route nobody agreed on. Nothing was started.`,
+      `'stack_api.${name}' is not declared — ${what}, and a reader that guessed the missing one would call a route nobody agreed on. Nothing was started.`,
     );
   }
   if (part === null || typeof part !== "object" || Array.isArray(part)) {
@@ -201,9 +215,15 @@ function statusField(part, partName, field, source, text, at) {
  * Every refusal opens with `source:line: ` and names the field, because a reader has to be able to
  * open the line and know what to fix; none of them falls back to a default.
  *
+ * `list` is OPTIONAL: a multi-tenant pair whose listing route cannot be reached without an already
+ * selected tenant declares no `list`, and the Stack id then comes from the seeder instead. When
+ * `list` is present its fields are validated exactly as before, and the same-method-and-path
+ * ambiguity check applies; `create` stays required.
+ *
  * @param {string} text - the document's contents.
  * @param {string} [source] - a path, or `STACK_API_DECLARATION`, used in every refusal.
- * @returns {{list: object, create: object}} the two parts, with every member VALIDATED and frozen.
+ * @returns {{list?: object, create: object}} the declared parts, with every member VALIDATED and
+ *   frozen; `list` is absent from the result when the document declares none.
  */
 export function parseStackApi(text, source = "<stack-api>") {
   const document = parseJsonDocument(text, source);
@@ -224,13 +244,13 @@ export function parseStackApi(text, source = "<stack-api>") {
     );
   }
 
-  const list = declaredPart(api, "list", source, text, Math.max(0, apiAt));
-  const create = declaredPart(api, "create", source, text, Math.max(0, apiAt));
+  const list = api.list === undefined ? null : declaredPart(api, "list", source, text, Math.max(0, apiAt), true);
+  const create = declaredPart(api, "create", source, text, Math.max(0, apiAt), true);
 
-  const listMethod = methodField(list.part, "list", source, text, list.at);
-  const listPath = pathField(list.part, "list", source, text, list.at);
-  const listOk = statusField(list.part, "list", "ok_status", source, text, list.at);
-  const listDomain = stringField(list.part, "list", "domain_field", source, text, list.at);
+  const listMethod = list === null ? undefined : methodField(list.part, "list", source, text, list.at);
+  const listPath = list === null ? undefined : pathField(list.part, "list", source, text, list.at);
+  const listOk = list === null ? undefined : statusField(list.part, "list", "ok_status", source, text, list.at);
+  const listDomain = list === null ? undefined : stringField(list.part, "list", "domain_field", source, text, list.at);
 
   const createMethod = methodField(create.part, "create", source, text, create.at);
   const createPath = pathField(create.part, "create", source, text, create.at);
@@ -253,8 +273,8 @@ export function parseStackApi(text, source = "<stack-api>") {
 
   // ONE method on ONE path cannot be two parts: the answer would be ambiguous, and every reader would
   // have to invent a rule for it. The two parts of this document differ by VERB, which is why two
-  // parts on one path is declared and not a duplicate.
-  if (listMethod === createMethod && listPath === createPath) {
+  // parts on one path is declared and not a duplicate. The check applies only when `list` is declared.
+  if (list !== null && listMethod === createMethod && listPath === createPath) {
     throw refusalAt(
       source,
       lineFrom(text, create.at, "path"),
@@ -262,8 +282,7 @@ export function parseStackApi(text, source = "<stack-api>") {
     );
   }
 
-  return Object.freeze({
-    list: Object.freeze({ method: listMethod, path: listPath, ok_status: listOk, domain_field: listDomain }),
+  const parsed = {
     create: Object.freeze({
       method: createMethod,
       path: createPath,
@@ -273,7 +292,11 @@ export function parseStackApi(text, source = "<stack-api>") {
       id_field: createId,
       domain_field: createDomain,
     }),
-  });
+  };
+  if (list !== null) {
+    parsed.list = Object.freeze({ method: listMethod, path: listPath, ok_status: listOk, domain_field: listDomain });
+  }
+  return Object.freeze(parsed);
 }
 
 /**
@@ -345,12 +368,37 @@ async function call(baseUrl, method, route, body) {
  * @param {{out: object, err: object}} io
  * @returns {Promise<string>} the Stack id, as the declared `id_field` names it.
  */
+/** ONE non-empty scalar token with no whitespace — the validation every id source shares. */
+function isValidIdToken(value) {
+  const scalar = typeof value === "number" && Number.isFinite(value);
+  const token = typeof value === "string" && value.trim() !== "" && !/\s/.test(value);
+  return scalar || token;
+}
+
+/** The defect of a rejected id value, in words (never the value itself). */
+function idDefect(value) {
+  if (value === undefined) return "the id is missing";
+  if (value === null) return "the id is null";
+  if (typeof value === "string") {
+    if (value.trim() === "") return "the id is empty";
+    if (/\s/.test(value)) return "the id contains whitespace";
+    return "the id is not a usable token";
+  }
+  if (typeof value === "number") return Number.isFinite(value) ? "the id is a finite number" : "the id is not a finite scalar token";
+  return `the id is ${Array.isArray(value) ? "an array" : `a ${typeof value}`}, not a non-empty scalar token`;
+}
+
+/** A JSON value's kind, for a refusal that names what it got without echoing its bytes. */
+function jsonKind(value) {
+  if (value === null) return "null";
+  if (Array.isArray(value)) return "an array";
+  return typeof value;
+}
+
 /** The declared id, validated as ONE non-empty scalar token, or a refusal naming the response. */
 function requireId(stack, response, what, api) {
   const value = stack?.[api.create.id_field];
-  const scalar = typeof value === "number" && Number.isFinite(value);
-  const token = typeof value === "string" && value.trim() !== "" && !/\s/.test(value);
-  if (!scalar && !token) {
+  if (!isValidIdToken(value)) {
     const defect =
       value === undefined
         ? `missing '${api.create.id_field}'`
@@ -362,8 +410,115 @@ function requireId(stack, response, what, api) {
   return String(value);
 }
 
+/**
+ * Resolve the Stack id from the seeder's own output, in the declared order:
+ *   1. `STACK_IDS_FILE`, a JSON object `{slug: id}`.
+ *   2. the LAST `MENTRA_TENANT_IDS=` line in `SEEDER_OUTPUT_FILE` (the captured one-shot output).
+ * A source that is SET but defective REFUSES — it never falls through to another source and never
+ * selects another slug's id. Returns `{id, absence}`: the resolved id, or `id: null` with `absence`
+ * describing what was absent so the caller can name BOTH missing facts when no `list` is declared.
+ */
+function seederId(settings, io) {
+  const { domain, stackIdsFile, seederOutputFile } = settings;
+
+  if (stackIdsFile !== "") {
+    let raw;
+    try {
+      raw = readFileSync(stackIdsFile, "utf8");
+    } catch (error) {
+      throw new SeedFailure(
+        `seed-stack: STACK_IDS_FILE '${stackIdsFile}' cannot be read: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (error) {
+      throw new SeedFailure(
+        `seed-stack: STACK_IDS_FILE '${stackIdsFile}' is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new SeedFailure(
+        `seed-stack: STACK_IDS_FILE '${stackIdsFile}' is not a JSON object mapping {slug: id} (got ${jsonKind(parsed)})`,
+      );
+    }
+    if (!Object.hasOwn(parsed, domain)) {
+      throw new SeedFailure(`seed-stack: STACK_IDS_FILE '${stackIdsFile}' has no entry for domain '${domain}'`);
+    }
+    const value = parsed[domain];
+    if (!isValidIdToken(value)) {
+      throw new SeedFailure(
+        `seed-stack: STACK_IDS_FILE '${stackIdsFile}' holds an invalid id for domain '${domain}' (${idDefect(value)})`,
+      );
+    }
+    io.err.write(`seed-stack: using the Stack id for "${domain}" from STACK_IDS_FILE\n`);
+    return { id: String(value), absence: null };
+  }
+
+  if (seederOutputFile === "") {
+    return { id: null, absence: "STACK_IDS_FILE is not set and SEEDER_OUTPUT_FILE is not set" };
+  }
+
+  let raw;
+  try {
+    raw = readFileSync(seederOutputFile, "utf8");
+  } catch (error) {
+    throw new SeedFailure(
+      `seed-stack: SEEDER_OUTPUT_FILE '${seederOutputFile}' cannot be read: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  const lines = raw.split("\n");
+  const marker = "MENTRA_TENANT_IDS=";
+  let lastIndex = -1;
+  for (let index = 0; index < lines.length; index += 1) {
+    if (lines[index].includes(marker)) lastIndex = index;
+  }
+  if (lastIndex === -1) {
+    return {
+      id: null,
+      absence: `STACK_IDS_FILE is not set and SEEDER_OUTPUT_FILE '${seederOutputFile}' carries no ${marker} line`,
+    };
+  }
+
+  const lineNumber = lastIndex + 1;
+  const line = lines[lastIndex].replace(/\r$/, "");
+  const valueText = line.slice(line.indexOf(marker) + marker.length).trim();
+  const where = `SEEDER_OUTPUT_FILE '${seederOutputFile}' line ${lineNumber} (${marker})`;
+  let parsed;
+  try {
+    parsed = JSON.parse(valueText);
+  } catch (error) {
+    throw new SeedFailure(`seed-stack: ${where} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new SeedFailure(`seed-stack: ${where} is not a JSON object mapping {slug: id} (got ${jsonKind(parsed)})`);
+  }
+  if (!Object.hasOwn(parsed, domain)) {
+    throw new SeedFailure(`seed-stack: ${where} has no entry for domain '${domain}'`);
+  }
+  const value = parsed[domain];
+  if (!isValidIdToken(value)) {
+    throw new SeedFailure(`seed-stack: ${where} holds an invalid id for domain '${domain}' (${idDefect(value)})`);
+  }
+  io.err.write(`seed-stack: using the Stack id for "${domain}" from SEEDER_OUTPUT_FILE\n`);
+  return { id: String(value), absence: null };
+}
+
 async function seed(api, settings, io) {
   const { baseUrl, domain, name } = settings;
+
+  // THE IDS COME FROM THE SEEDER FIRST: with seeder ids there is NO HTTP request at all (no list,
+  // no create), because a multi-tenant backend's listing can be unreachable without a selected
+  // tenant while the seeder already printed the ids.
+  const seeder = seederId(settings, io);
+  if (seeder.id !== null) return seeder.id;
+
+  if (api.list === undefined) {
+    throw new SeedFailure(
+      `seed-stack: no Stack id could be resolved: ${seeder.absence}, so no seeder ids were found, and the contract declares no 'list' part to fall back to.`,
+    );
+  }
 
   /** The listing, with every failure named by its status and body. */
   const listStacks = async () => {
@@ -470,7 +625,19 @@ export async function main(argv = [], io = DEFAULT_IO, options = {}) {
   }
 
   try {
-    io.out.write(`${await seed(api, { baseUrl, domain: env.SEED_STACK_DOMAIN ?? "testenv", name: env.SEED_STACK_NAME ?? "testenv" }, io)}\n`);
+    io.out.write(
+      `${await seed(
+        api,
+        {
+          baseUrl,
+          domain: env.SEED_STACK_DOMAIN ?? "testenv",
+          name: env.SEED_STACK_NAME ?? "testenv",
+          stackIdsFile: (env.STACK_IDS_FILE ?? "").trim(),
+          seederOutputFile: (env.SEEDER_OUTPUT_FILE ?? "").trim(),
+        },
+        io,
+      )}\n`,
+    );
     return 0;
   } catch (error) {
     io.err.write(`${error instanceof Error ? error.message : String(error)}\n`);

@@ -1021,7 +1021,7 @@ let stackCounter = 0;
  * cause makes it, by this line only for the failure that arrives without one (a file that exists but
  * cannot be read escapes the reader as a bare filesystem error).
  *
- * @returns {{list: object, create: object}}
+ * @returns {{list?: object, create: object}}
  */
 function stackApi() {
   try {
@@ -1079,7 +1079,10 @@ export function uniqueStackIdentity(label, env = process.env) {
  * Two cases never share a Stack: the domain is unique per process and per call, so a case's writes
  * cannot leak into another case's assertions, and a re-run does not inherit the previous run's rows.
  * The declared CONFLICT status is not a failure — it means the domain already exists, and the listing
- * is then the authority (the same rule `scripts/seed-stack.mjs` applies, for the same reason).
+ * is then the authority (the same rule `scripts/seed-stack.mjs` applies, for the same reason). The
+ * `list` part is OPTIONAL in the declaration: a declaration without one never has its absent route
+ * dereferenced, and a create CONFLICT with no declared `list` fails with a sentence naming the absent
+ * part rather than guessing a route.
  *
  * Every part of the call — the verb, the route, the body's member names, the id member and the two
  * statuses — comes from `contracts/stack-api.json`, which `scripts/seed-stack.mjs` also reads: this
@@ -1097,6 +1100,11 @@ export async function uniqueStack(label, options = {}) {
   const createdId = created.json?.[api.create.id_field];
   if (created.status === api.create.ok_status && typeof createdId === "string" && createdId !== "") return createdId;
   if (created.status === api.create.conflict_status) {
+    if (api.list === undefined) {
+      throw new Error(
+        `uniqueStack could not resolve "${domain}": the route answered ${api.create.conflict_status}, and the Stack API declaration has no 'list' part to resolve it with (no listing route is guessed)`,
+      );
+    }
     const listed = await http("backend", api.list.method, api.list.path, undefined, options);
     const listedId = (Array.isArray(listed.json) ? listed.json.find((stack) => stack?.[api.list.domain_field] === domain) : undefined)?.[
       api.create.id_field

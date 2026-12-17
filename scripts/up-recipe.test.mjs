@@ -25,7 +25,7 @@
  */
 import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
@@ -97,6 +97,7 @@ function writeStub(directory) {
     [
       "#!/usr/bin/env bash",
       'printf \'%s\\n\' "$*" >> "${STUB_COMPOSE_LOG}"',
+      'if [ -n "${STUB_COMPOSE_ECHO:-}" ]; then printf \'compose-out %s\\n\' "$*"; printf \'compose-err %s\\n\' "$*" >&2; fi',
       'if [ -n "${STUB_FAIL_SERVICE:-}" ] && printf \'%s\\n\' "$*" | grep -Fq -- " ${STUB_FAIL_SERVICE}"; then',
       '  exit "${STUB_FAIL_CODE:-1}"',
       "fi",
@@ -115,15 +116,18 @@ function writeStub(directory) {
  * makes "the success path continues" and "a failure stops before the lane" observable, not asserted
  * about the recipe's text.
  */
-function runOneShotBlock({ services = ["fixture-one-shot"], failService = services[0], exitCode = 0 }) {
+function runOneShotBlock({ services = ["fixture-one-shot"], failService = services[0], exitCode = 0, echoCompose = false }) {
+  const directory = mkdtempSync(path.join(ROOT, "case-"));
+  const workdir = path.join(directory, "workdir");
+  mkdirSync(workdir, { recursive: true });
   const lines = oneShotOwnLines();
   const region = lines
     .join("\n")
     .replaceAll("$$", "$")
     .replaceAll("$(COMPOSE)", '"${COMPOSE}"')
+    .replaceAll("$(RUN_WORKDIR)", quoted(workdir))
     .replace(/\\\s*$/, "");
 
-  const directory = mkdtempSync(path.join(ROOT, "case-"));
   const log = path.join(directory, "compose.log");
   const stub = writeStub(directory);
 
@@ -134,7 +138,9 @@ function runOneShotBlock({ services = ["fixture-one-shot"], failService = servic
     env: {
       PATH: process.env.PATH ?? "/usr/bin:/bin",
       COMPOSE: stub,
+      RUN_WORKDIR: workdir,
       STUB_COMPOSE_LOG: log,
+      STUB_COMPOSE_ECHO: echoCompose ? "1" : "",
       STUB_FAIL_SERVICE: failService ?? "",
       STUB_FAIL_CODE: String(exitCode),
     },
@@ -145,7 +151,14 @@ function runOneShotBlock({ services = ["fixture-one-shot"], failService = servic
         .split("\n")
         .filter((line) => line.trim() !== "")
     : [];
-  return { ...result, invocations };
+  const oneShotLog = path.join(workdir, "one-shot.log");
+  return {
+    ...result,
+    invocations,
+    workdir,
+    oneShotLog,
+    oneShotLogContents: existsSync(oneShotLog) ? readFileSync(oneShotLog, "utf8") : null,
+  };
 }
 
 // ---------------------------------------------------------------------------------------
@@ -251,4 +264,61 @@ test("S3: an empty one-shot set proceeds straight to the lane with no compose ca
   assert.equal(result.stderr, "", `an empty one-shot set must write no failure sentence to stderr, got: ${JSON.stringify(result.stderr)}`);
   assert.ok(result.stdout.includes("AFTER-LOOP"), `an empty one-shot set stopped before the lane:\n${result.stdout}`);
   assert.equal(result.invocations.length, 0, `an empty one-shot set must invoke compose zero times, saw: ${JSON.stringify(result.invocations)}`);
+});
+
+// ---------------------------------------------------------------------------------------
+// S4/D1 — the one-shot output is CAPTURED into $(RUN_WORKDIR)/one-shot.log and stays visible
+// ---------------------------------------------------------------------------------------
+
+test("S4/D1: the up recipe truncates one-shot.log before the one-shot loop and appends each one-shot's combined output", () => {
+  const body = recipeOf(MAKEFILE, "up: repos");
+  const loopAt = body.findIndex((line) => line.includes('for one_shot in "$${UP_ONE_SHOT[@]}"'));
+  assert.notEqual(loopAt, -1, "the up recipe has no one-shot loop");
+  const truncateAt = body.findIndex(
+    (line, index) => index < loopAt && />\s*\$\(RUN_WORKDIR\)\/one-shot\.log/.test(line),
+  );
+  assert.notEqual(
+    truncateAt,
+    -1,
+    `the up recipe must TRUNCATE $(RUN_WORKDIR)/one-shot.log before the one-shot loop so a run never reads the previous run's seeder output (recipe: ${body.join("\n")})`,
+  );
+  assert.match(
+    body[truncateAt],
+    /^\s*(:|true)?\s*>\s*\$\(RUN_WORKDIR\)\/one-shot\.log/,
+    `the truncation must be a bare > (or : >) redirect, not an append (saw: ${body[truncateAt].trim()})`,
+  );
+
+  const region = oneShotOwnLines().join("\n");
+  assert.match(
+    region,
+    />\s*\$\(RUN_WORKDIR\)\/one-shot\.step 2>&1/,
+    `each one-shot must redirect COMBINED output into a captured file (saw: ${region})`,
+  );
+  assert.match(
+    region,
+    />>\s*\$\(RUN_WORKDIR\)\/one-shot\.log/,
+    `each one-shot's combined output must be APPENDED to $(RUN_WORKDIR)/one-shot.log (saw: ${region})`,
+  );
+  assert.match(
+    region,
+    /\bcat\s+\$\(RUN_WORKDIR\)\/one-shot\.step/,
+    `the captured output must stay visible to the operator (saw: ${region})`,
+  );
+  assert.doesNotMatch(region, /PIPESTATUS/, "the recipe must use POSIX constructs, never bash-only PIPESTATUS");
+});
+
+test("S4/D1: the one-shot block captures each one-shot's combined output in order, shows it, and keeps stderr clean", () => {
+  const result = runOneShotBlock({
+    services: ["first-one-shot", "second-one-shot"],
+    failService: null,
+    exitCode: 0,
+    echoCompose: true,
+  });
+
+  assert.equal(result.status, 0, `the one-shot block failed:\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`);
+  assert.equal(result.stderr, "", `a successful one-shot block must write no stderr (got: ${JSON.stringify(result.stderr)})`);
+  assert.equal(result.oneShotLogContents, ["compose-out up --build --abort-on-container-exit --exit-code-from first-one-shot first-one-shot", "compose-err up --build --abort-on-container-exit --exit-code-from first-one-shot first-one-shot", "compose-out up --build --abort-on-container-exit --exit-code-from second-one-shot second-one-shot", "compose-err up --build --abort-on-container-exit --exit-code-from second-one-shot second-one-shot", ""].join("\n"), `one-shot.log must hold BOTH stdout and stderr of EACH one-shot, appended in order (got: ${JSON.stringify(result.oneShotLogContents)})`);
+  assert.ok(result.stdout.includes("compose-out up --build"), `the one-shot stdout must stay visible to the operator (stdout: ${JSON.stringify(result.stdout)})`);
+  assert.ok(result.stdout.includes("compose-err up --build"), `the one-shot stderr must stay visible to the operator on stdout (stdout: ${JSON.stringify(result.stdout)})`);
+  assert.ok(result.stdout.includes("AFTER-LOOP"), "the lane must still run after the one-shots succeed");
 });

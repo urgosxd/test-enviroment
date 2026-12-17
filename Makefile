@@ -163,10 +163,13 @@ up: repos
 	@up_plan="$$(node $(CURDIR)/scripts/lane-services.mjs --shell)" || { echo "up: the up plan cannot be derived; nothing may proceed" >&2; exit 1; }; \
 		eval "$${up_plan}"; \
 		for note in "$${UP_NOTES[@]}"; do echo "up: $${note}"; done; \
+		: > $(RUN_WORKDIR)/one-shot.log; \
 		for one_shot in "$${UP_ONE_SHOT[@]}"; do \
 			echo "up: one-shot '$${one_shot}' runs to completion before the lane"; \
-			$(COMPOSE) up --build --abort-on-container-exit --exit-code-from "$${one_shot}" "$${one_shot}"; \
+			$(COMPOSE) up --build --abort-on-container-exit --exit-code-from "$${one_shot}" "$${one_shot}" > $(RUN_WORKDIR)/one-shot.step 2>&1; \
 			one_shot_code=$$?; \
+			cat $(RUN_WORKDIR)/one-shot.step; \
+			cat $(RUN_WORKDIR)/one-shot.step >> $(RUN_WORKDIR)/one-shot.log; \
 			if [ "$${one_shot_code}" -ne 0 ]; then \
 				echo "up: one-shot '$${one_shot}' failed with exit code $${one_shot_code}" >&2; \
 				exit "$${one_shot_code}"; \
@@ -196,7 +199,7 @@ up: repos
 	@# the file is written only after both guards pass.
 	@pair_paths="$$(node $(CURDIR)/scripts/pack-path.mjs --shell)" || { echo "up: the pair descriptor cannot answer; nothing may proceed" >&2; exit 1; }; \
 		eval "$${pair_paths}"; \
-		STACK_ID="$$(STACK_API_DECLARATION="$$(cat "$${PAIR_PATH_STACK_API}")" INGEST_API_BASE_URL="http://127.0.0.1:$${RUN_BACKEND_PORT}" node scripts/seed-stack.mjs)"; \
+		STACK_ID="$$(STACK_API_DECLARATION="$$(cat "$${PAIR_PATH_STACK_API}")" INGEST_API_BASE_URL="http://127.0.0.1:$${RUN_BACKEND_PORT}" SEEDER_OUTPUT_FILE="$${RUN_WORKDIR}/one-shot.log" node scripts/seed-stack.mjs)"; \
 		seed_code=$$?; \
 		if [ "$${seed_code}" -ne 0 ]; then echo "up: seeding the Stack failed: seed-stack exited $${seed_code}; leaving $(RUN_ARTIFACTS_PATH)/stack-id.txt unchanged" >&2; exit 1; fi; \
 		case "$${STACK_ID}" in ""|*[[:space:]]*) echo "up: seed-stack answered an unusable Stack id (got: '$${STACK_ID}'); leaving $(RUN_ARTIFACTS_PATH)/stack-id.txt unchanged" >&2; exit 1;; esac; \

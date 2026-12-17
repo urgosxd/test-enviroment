@@ -32,7 +32,7 @@ import path from "node:path";
 import { after, test } from "node:test";
 
 import { REPO_ROOT } from "./run-profile.mjs";
-import { main } from "./seed-stack.mjs";
+import { main, parseStackApi } from "./seed-stack.mjs";
 
 /** ONE scratch root for the whole file, outside the repository. */
 const SCRATCH = mkdtempSync(path.join(tmpdir(), "seed-stack-test-"));
@@ -57,6 +57,41 @@ const DECLARATION = JSON.stringify({
     },
   },
 });
+
+/** The same contract WITHOUT the optional `list` part — a multi-tenant pair declares only `create`. */
+const DECLARATION_WITHOUT_LIST = JSON.stringify({
+  version: 1,
+  stack_api: {
+    create: {
+      method: "POST",
+      path: "/stacks",
+      ok_status: 201,
+      conflict_status: 409,
+      body: { name_field: "name", domain_field: "domain" },
+      id_field: "id",
+      domain_field: "domain",
+    },
+  },
+});
+
+/** A scratch file inside this file's own scratch root, returning its absolute path. */
+function scratchFile(name, contents) {
+  const directory = mkdtempSync(path.join(SCRATCH, "file-"));
+  const file = path.join(directory, name);
+  if (contents !== undefined) writeFileSync(file, contents, "utf8");
+  return file;
+}
+
+/** A server that records every request and answers the listing with an existing stack. */
+function countingServer() {
+  const seen = [];
+  const handler = (request, response) => {
+    seen.push({ method: request.method, url: request.url });
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify([{ id: "listed-id", domain: "testenv" }]));
+  };
+  return { handler, seen };
+}
 
 /**
  * Run one case against a real HTTP server on `127.0.0.1`'s ephemeral port, and tear it down
@@ -320,6 +355,172 @@ test("S4: a missing declaration exits 2 and sends no request", async () => {
 });
 
 // ---------------------------------------------------------------------------------------
+// S1/S2/S3 — the Stack id comes from the SEEDER, not from a listing
+// ---------------------------------------------------------------------------------------
+
+test("S2/S3: parseStackApi accepts a declaration with NO 'list' part and keeps 'create' required", () => {
+  const api = parseStackApi(DECLARATION_WITHOUT_LIST, "stack-api.json");
+  assert.equal(api.list, undefined, "a declaration without 'list' must parse with no list part");
+  assert.equal(api.create.path, "/stacks", "the required create part is still parsed");
+
+  const missingCreate = JSON.stringify({ version: 1, stack_api: { list: { method: "GET", path: "/stacks" } } });
+  assert.throws(() => parseStackApi(missingCreate, "stack-api.json"), /create/, "a declaration without 'create' is still refused");
+});
+
+test("S1/S3: STACK_IDS_FILE supplies the id for the configured domain with NO HTTP request and no list declared", async () => {
+  const { handler, seen } = countingServer();
+  await withServer(handler, async (baseUrl) => {
+    const file = scratchFile("stack-ids.json", JSON.stringify({ testenv: "id-from-file", other: "id-other" }));
+    const result = await runSeed({ declaration: DECLARATION_WITHOUT_LIST, baseUrl, env: { STACK_IDS_FILE: file } });
+    assert.equal(result.code, 0, `a valid STACK_IDS_FILE must exit 0, got ${result.code}\nstderr:\n${result.stderr}`);
+    assert.equal(result.stdout, "id-from-file\n", `stdout must be exactly the domain's id and a newline (got: ${JSON.stringify(result.stdout)})`);
+    assert.equal(seen.length, 0, `with seeder ids NO HTTP request may be made, saw ${JSON.stringify(seen)}`);
+
+    const other = await runSeed({
+      declaration: DECLARATION_WITHOUT_LIST,
+      baseUrl,
+      env: { STACK_IDS_FILE: file, SEED_STACK_DOMAIN: "other" },
+    });
+    assert.equal(other.code, 0, `the configured domain selects its own entry, got ${other.code}\nstderr:\n${other.stderr}`);
+    assert.equal(other.stdout, "id-other\n", "SEED_STACK_DOMAIN must choose that domain's id, never another slug's");
+    assert.equal(seen.length, 0, "the seeder-id path must not fall back to HTTP");
+
+    // STACK_IDS_FILE is source (1): it wins over SEEDER_OUTPUT_FILE (2) and over a declared list (3).
+    const seederFile = scratchFile("one-shot.log", 'MENTRA_TENANT_IDS={"testenv":"id-from-seeder"}\n');
+    const precedence = await runSeed({
+      baseUrl,
+      env: { STACK_IDS_FILE: file, SEEDER_OUTPUT_FILE: seederFile },
+    });
+    assert.equal(precedence.code, 0, `STACK_IDS_FILE must win when both seeder sources are set, got ${precedence.code}\nstderr:\n${precedence.stderr}`);
+    assert.equal(precedence.stdout, "id-from-file\n", "STACK_IDS_FILE is consulted before SEEDER_OUTPUT_FILE and the declared list");
+    assert.equal(seen.length, 0, "with seeder ids NO HTTP request may be made, even when a list is declared");
+  });
+});
+
+test("S1/S3: a defective STACK_IDS_FILE refuses naming the path and the defect, never falling through", async () => {
+  const { handler, seen } = countingServer();
+  const missing = path.join(SCRATCH, "does-not-exist", "stack-ids.json");
+  const cases = [
+    [missing, /cannot be read/i],
+    [scratchFile("bad.json", "not json{"), /JSON/i],
+    [scratchFile("array.json", JSON.stringify(["id"])), /object/i],
+    [scratchFile("missing-domain.json", JSON.stringify({ other: "id-other" })), /no entry for domain 'testenv'/i],
+    [scratchFile("empty.json", JSON.stringify({ testenv: "", other: "id-other" })), /invalid id/i],
+    [scratchFile("ws.json", JSON.stringify({ testenv: "bad id", other: "id-other" })), /whitespace/i],
+  ];
+  await withServer(handler, async (baseUrl) => {
+    for (const [file, defect] of cases) {
+      const result = await runSeed({ baseUrl, env: { STACK_IDS_FILE: file } });
+      assert.equal(result.code, 1, `STACK_IDS_FILE '${file}' must exit 1, got ${result.code}`);
+      assert.equal(result.stdout, "", `a refused STACK_IDS_FILE must write NOTHING to stdout (got: ${JSON.stringify(result.stdout)})`);
+      assert.ok(result.stderr.includes(file), `the refusal must name the path '${file}' (got: ${JSON.stringify(result.stderr)})`);
+      assert.match(result.stderr, defect, `the refusal must name the defect (got: ${JSON.stringify(result.stderr)})`);
+      assert.ok(!result.stderr.includes("id-other"), "a refusal must never pick or print another slug's id");
+      assert.equal(seen.length, 0, "a defective STACK_IDS_FILE never falls through to the listing");
+    }
+  });
+});
+
+test("S1/S3: the LAST MENTRA_TENANT_IDS= line in SEEDER_OUTPUT_FILE supplies the id, no HTTP request", async () => {
+  const { handler, seen } = countingServer();
+  const output = [
+    "migrate: starting",
+    'MENTRA_TENANT_IDS={"testenv":"first-id"}',
+    "migrate: still running",
+    'MENTRA_TENANT_IDS={"testenv":"second-id","other":"other-id"}',
+    "",
+  ].join("\n");
+  await withServer(handler, async (baseUrl) => {
+    const file = scratchFile("one-shot.log", output);
+    const result = await runSeed({ declaration: DECLARATION_WITHOUT_LIST, baseUrl, env: { SEEDER_OUTPUT_FILE: file } });
+    assert.equal(result.code, 0, `a seeder output with ids must exit 0, got ${result.code}\nstderr:\n${result.stderr}`);
+    assert.equal(result.stdout, "second-id\n", `the LAST marker must win (got: ${JSON.stringify(result.stdout)})`);
+    assert.equal(seen.length, 0, `with seeder ids NO HTTP request may be made, saw ${JSON.stringify(seen)}`);
+
+    const other = await runSeed({
+      declaration: DECLARATION_WITHOUT_LIST,
+      baseUrl,
+      env: { SEEDER_OUTPUT_FILE: file, SEED_STACK_DOMAIN: "other" },
+    });
+    assert.equal(other.code, 0, `the configured domain selects its own entry, got ${other.code}\nstderr:\n${other.stderr}`);
+    assert.equal(other.stdout, "other-id\n", "the marker's entry for the configured domain must be chosen");
+    assert.equal(seen.length, 0, "the seeder-output path must not fall back to HTTP");
+
+    const withList = await runSeed({ baseUrl, env: { SEEDER_OUTPUT_FILE: file } });
+    assert.equal(withList.code, 0, `seeder ids must win over a declared list, got ${withList.code}\nstderr:\n${withList.stderr}`);
+    assert.equal(withList.stdout, "second-id\n", "the seeder output supplies the id even when the contract declares list");
+    assert.equal(seen.length, 0, "seeder ids must not make any HTTP request, not even the declared list");
+  });
+});
+
+test("S1/S3: an unreadable SEEDER_OUTPUT_FILE refuses naming the path", async () => {
+  const { handler, seen } = countingServer();
+  const missing = path.join(SCRATCH, "no-such-dir", "one-shot.log");
+  await withServer(handler, async (baseUrl) => {
+    const result = await runSeed({ baseUrl, env: { SEEDER_OUTPUT_FILE: missing } });
+    assert.equal(result.code, 1, `an unreadable SEEDER_OUTPUT_FILE must exit 1, got ${result.code}`);
+    assert.equal(result.stdout, "", "a refused SEEDER_OUTPUT_FILE writes nothing to stdout");
+    assert.ok(result.stderr.includes(missing), `the refusal must name the path (got: ${JSON.stringify(result.stderr)})`);
+    assert.equal(seen.length, 0, "an unreadable SEEDER_OUTPUT_FILE never falls through to the listing");
+  });
+});
+
+test("S1/S3: a malformed MENTRA_TENANT_IDS= marker refuses naming its line and defect, never falling through", async () => {
+  const { handler, seen } = countingServer();
+  const cases = [
+    ["MENTRA_TENANT_IDS=not-json", /JSON/i],
+    ["MENTRA_TENANT_IDS=[]", /object/i],
+    ['MENTRA_TENANT_IDS={"other":"other-id"}', /no entry for domain 'testenv'/i],
+    ['MENTRA_TENANT_IDS={"testenv":""}', /invalid id/i],
+    ['MENTRA_TENANT_IDS={"testenv":"bad id"}', /whitespace/i],
+  ];
+  await withServer(handler, async (baseUrl) => {
+    for (const [marker, defect] of cases) {
+      const file = scratchFile("one-shot.log", `noise\nmore noise\n${marker}\n`);
+      const result = await runSeed({ baseUrl, env: { SEEDER_OUTPUT_FILE: file } });
+      assert.equal(result.code, 1, `marker '${marker}' must exit 1, got ${result.code}`);
+      assert.equal(result.stdout, "", `a refused marker must write NOTHING to stdout (got: ${JSON.stringify(result.stdout)})`);
+      assert.ok(result.stderr.includes(file), `the refusal must name the file (got: ${JSON.stringify(result.stderr)})`);
+      assert.match(result.stderr, /line 3/, `the refusal must name the marker line (got: ${JSON.stringify(result.stderr)})`);
+      assert.match(result.stderr, defect, `the refusal must name the defect (got: ${JSON.stringify(result.stderr)})`);
+      assert.ok(!result.stderr.includes("other-id"), "a refusal must never pick another slug's id");
+      assert.equal(seen.length, 0, "a malformed marker never falls through to the listing");
+    }
+  });
+});
+
+test("S1/S3: a readable SEEDER_OUTPUT_FILE with no marker falls back to the declared list", async () => {
+  const { handler, seen } = countingServer();
+  await withServer(handler, async (baseUrl) => {
+    const file = scratchFile("one-shot.log", "migrate: nothing to report\n");
+    const result = await runSeed({ baseUrl, env: { SEEDER_OUTPUT_FILE: file } });
+    assert.equal(result.code, 0, `a marker-less seeder output with a declared list must fall back, got ${result.code}\nstderr:\n${result.stderr}`);
+    assert.equal(result.stdout, "listed-id\n", `the list fallback must supply the id (got: ${JSON.stringify(result.stdout)})`);
+    assert.equal(seen.length, 1, `the fallback must list once, saw ${JSON.stringify(seen)}`);
+  });
+});
+
+test("S1/S3: no seeder ids and no declared list exits 1 with ONE sentence naming BOTH missing facts", async () => {
+  const { handler, seen } = countingServer();
+  await withServer(handler, async (baseUrl) => {
+    const markerless = scratchFile("one-shot.log", "migrate: nothing to report\n");
+    const withOutput = await runSeed({ declaration: DECLARATION_WITHOUT_LIST, baseUrl, env: { SEEDER_OUTPUT_FILE: markerless } });
+    for (const result of [
+      withOutput,
+      await runSeed({ declaration: DECLARATION_WITHOUT_LIST, baseUrl }),
+    ]) {
+      assert.equal(result.code, 1, `no seeder ids + no list must exit 1, got ${result.code}`);
+      assert.equal(result.stdout, "", `the refusal must write NOTHING to stdout (got: ${JSON.stringify(result.stdout)})`);
+      assert.match(result.stderr, /STACK_IDS_FILE/, `the sentence must name the missing STACK_IDS_FILE source (got: ${JSON.stringify(result.stderr)})`);
+      assert.match(result.stderr, /SEEDER_OUTPUT_FILE/, `the sentence must name the missing seeder-output source (got: ${JSON.stringify(result.stderr)})`);
+      assert.match(result.stderr, /'list'/, `the sentence must name the absent 'list' declaration (got: ${JSON.stringify(result.stderr)})`);
+      assert.equal(result.stderr.trim().split("\n").length, 1, `the refusal must be ONE sentence (got: ${JSON.stringify(result.stderr)})`);
+      assert.equal(seen.length, 0, "no list was declared, so no HTTP request may be made");
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------------------
 // S4 — the `up` RECIPE's seed block: host HTTP seed, stdout-only capture, file written only on success
 // ---------------------------------------------------------------------------------------
 
@@ -415,6 +616,7 @@ function writeNodeStub(binDir) {
       "  *seed-stack.mjs)",
       '    printf \'%s\\n\' "$*" >> "${STUB_NODE_LOG}"',
       '    printf \'INGEST_API_BASE_URL=%s\\n\' "${INGEST_API_BASE_URL:-}" >> "${STUB_NODE_LOG}"',
+      '    printf \'SEEDER_OUTPUT_FILE=%s\\n\' "${SEEDER_OUTPUT_FILE:-}" >> "${STUB_NODE_LOG}"',
       '    printf \'STACK_API_DECLARATION=%s\\n\' "${STACK_API_DECLARATION:-}" >> "${STUB_NODE_LOG}"',
       '    if [ -n "${STUB_SEED_STDERR:-}" ]; then printf \'%s\' "${STUB_SEED_STDERR}" >&2; fi',
       '    if [ -n "${STUB_SEED_STDOUT:-}" ]; then printf \'%s\\n\' "${STUB_SEED_STDOUT}"; fi',
@@ -435,17 +637,20 @@ function writeNodeStub(binDir) {
  * repository, `$(RUN_ARTIFACTS_PATH)` is a scratch directory, and a stub `node` stands in for the
  * host interpreter so the block's own logic is what is observed.
  */
-function runSeedBlock({ stdout = "", stderr = "", exitCode = 0, backendPort = "4173" }) {
+function runSeedBlock({ stdout = "", stderr = "", exitCode = 0, backendPort = "4173", initialId = null }) {
   const directory = mkdtempSync(path.join(SCRATCH, "case-"));
   const artifacts = path.join(directory, "artifacts");
+  const workdir = path.join(directory, "workdir");
   const binDir = path.join(directory, "bin");
   const log = path.join(directory, "node.log");
   const declarationFile = path.join(directory, "stack-api.json");
   writeFileSync(declarationFile, `${DECLARATION}\n`, "utf8");
-  // The stub bin dir plus the artifacts dir have to exist before bash runs.
+  // The stub bin dir, workdir and artifacts dir have to exist before bash runs.
   mkdirSync(artifacts, { recursive: true });
+  mkdirSync(workdir, { recursive: true });
   mkdirSync(binDir, { recursive: true });
   writeNodeStub(binDir);
+  if (initialId !== null) writeFileSync(path.join(artifacts, "stack-id.txt"), initialId, "utf8");
 
   const region = seedBlockLines()
     .join("\n")
@@ -453,6 +658,7 @@ function runSeedBlock({ stdout = "", stderr = "", exitCode = 0, backendPort = "4
     .replaceAll("$$", "$")
     .replaceAll("$(CURDIR)", REPO_ROOT)
     .replaceAll("$(RUN_ARTIFACTS_PATH)", quoted(artifacts))
+    .replaceAll("$(RUN_WORKDIR)", quoted(workdir))
     .replace(/\\\s*$/, "");
 
   const result = spawnSync("bash", ["-c", region], {
@@ -461,6 +667,7 @@ function runSeedBlock({ stdout = "", stderr = "", exitCode = 0, backendPort = "4
     env: {
       PATH: `${binDir}:${process.env.PATH ?? "/usr/bin:/bin"}`,
       RUN_BACKEND_PORT: backendPort,
+      RUN_WORKDIR: workdir,
       STUB_STACK_API_PATH: declarationFile,
       STUB_NODE_LOG: log,
       STUB_SEED_STDOUT: stdout,
@@ -473,6 +680,7 @@ function runSeedBlock({ stdout = "", stderr = "", exitCode = 0, backendPort = "4
   return {
     ...result,
     idFile,
+    workdir,
     idFileExists: existsSync(idFile),
     idFileContents: existsSync(idFile) ? readFileSync(idFile, "utf8") : null,
     nodeLog: existsSync(log) ? readFileSync(log, "utf8") : "",
@@ -488,6 +696,12 @@ test("S4 PROBE: a successful seed writes the id on stdout to stack-id.txt and in
   assert.match(result.nodeLog, /scripts\/seed-stack\.mjs/, `the seed must be invoked as \`node scripts/seed-stack.mjs\` on the host (log: ${JSON.stringify(result.nodeLog)})`);
   assert.match(result.nodeLog, /INGEST_API_BASE_URL=http:\/\/127\.0\.0\.1:4173/, `the seed must target the host-reachable loopback port derived for the run (log: ${JSON.stringify(result.nodeLog)})`);
   assert.match(result.nodeLog, /"version":1/, `the seed must receive the pair's declared contract bytes in STACK_API_DECLARATION (log: ${JSON.stringify(result.nodeLog)})`);
+  assert.match(
+    result.nodeLog,
+    new RegExp(`SEEDER_OUTPUT_FILE=${result.workdir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/one-shot\\.log`),
+    `the seed must receive SEEDER_OUTPUT_FILE pointing at the run's captured one-shot log (log: ${JSON.stringify(result.nodeLog)})`,
+  );
+  assert.ok(!result.nodeLog.includes("SEEDER_OUTPUT_FILE=/one-shot.log"), `SEEDER_OUTPUT_FILE must expand inside the run's workdir, never to /one-shot.log (log: ${JSON.stringify(result.nodeLog)})`);
   assert.match(result.stdout, /up: Stack 11111111-1111-1111-1111-111111111111/, `the block must still report the seeded Stack (stdout: ${JSON.stringify(result.stdout)})`);
 });
 
@@ -516,4 +730,15 @@ test("S4 PROBE: a whitespace-bearing stdout leaves stack-id.txt absent and names
   assert.notEqual(result.status, 0, `a whitespace-bearing id must fail the block, got status ${result.status}`);
   assert.equal(result.idFileExists, false, `a whitespace-bearing id must NOT write stack-id.txt (contents: ${JSON.stringify(result.idFileContents)})`);
   assert.match(result.stderr, /got: 'two tokens here'/, `the refusal must name the captured value (got: ${JSON.stringify(result.stderr)})`);
+});
+
+test("S4 PROBE: a whitespace-bearing or refused seeder id leaves a pre-existing stack-id.txt untouched", () => {
+  const whitespace = runSeedBlock({ exitCode: 0, stdout: "bad id", initialId: "old-id\n" });
+  assert.notEqual(whitespace.status, 0, `a whitespace-bearing id must fail the block, got status ${whitespace.status}`);
+  assert.equal(whitespace.idFileContents, "old-id\n", `a refused id must leave stack-id.txt untouched (contents: ${JSON.stringify(whitespace.idFileContents)})`);
+
+  const refused = runSeedBlock({ exitCode: 1, stdout: "", stderr: "seed-stack: SEEDER_OUTPUT_FILE line 1 holds an id with whitespace\n", initialId: "old-id\n" });
+  assert.notEqual(refused.status, 0, `a refused seeder id must fail the block, got status ${refused.status}`);
+  assert.equal(refused.idFileContents, "old-id\n", `a failed seed must leave stack-id.txt untouched (contents: ${JSON.stringify(refused.idFileContents)})`);
+  assert.ok(refused.stderr.includes("holds an id with whitespace"), `the seeder refusal must reach the operator (got: ${JSON.stringify(refused.stderr)})`);
 });
